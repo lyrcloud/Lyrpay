@@ -1166,10 +1166,21 @@ h1 { letter-spacing: -0.03em; }
 /* Wallet hero: a bright glossy colour card */
 .hero-wallet {
   background-image:
-    linear-gradient(180deg, rgb(255 255 255 / 0.28), rgb(255 255 255 / 0) 46%),
-    radial-gradient(120% 140% at 0% 0%, #38bdf8 0%, #0ea5e9 40%, #6d4aff 100%);
-  box-shadow: 0 24px 56px rgb(14 165 233 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.55);
+    linear-gradient(180deg, rgb(255 255 255 / 0.16), rgb(255 255 255 / 0) 46%),
+    radial-gradient(120% 140% at 0% 0%, #0284c7 0%, #2563eb 45%, #6d28d9 100%);
+  box-shadow: 0 24px 56px rgb(37 99 235 / 0.32), inset 0 1px 0 rgb(255 255 255 / 0.4);
 }
+/* Balance text: solid white on the deeper blue, readable everywhere on the card */
+.hero-wallet, .hero-wallet strong { color: #fff; }
+.hero-wallet .muted { color: rgb(255 255 255 / 0.9); }
+.hero-wallet .total { color: #fff; font-weight: 800; letter-spacing: -0.03em; text-shadow: 0 2px 14px rgb(15 23 42 / 0.25); overflow-wrap: normal; }
+.hero-wallet .balances li { grid-template-columns: auto minmax(0, 1fr) auto; }
+.hero-wallet .balances li .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hero-wallet .balances strong { font-variant-numeric: tabular-nums; white-space: nowrap; text-shadow: 0 1px 8px rgb(15 23 42 / 0.2); }
+.balances .code { background: rgb(255 255 255 / 0.2); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28); color: #fff; }
+.hero-wallet select:hover, .hero-wallet select:focus { background: rgb(255 255 255 / 0.24); color: #fff; border-color: rgb(255 255 255 / 0.6); box-shadow: 0 0 0 4px rgb(255 255 255 / 0.18); }
+/* Section menu and tab labels never squeeze or break mid-word */
+.nav button, .tabs button { flex-shrink: 0; white-space: nowrap; }
 .paycard {
   background:
     linear-gradient(160deg, rgb(255 255 255 / 0.38), rgb(255 255 255 / 0) 38%),
@@ -1277,7 +1288,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); box-shad
 /* ── Responsive: every screen from 320px phones to wide desktops ───────────────────────────── */
 .main, .home-section, .home-markets, .track-main { width: 100%; }
 .table-wrap, .card { max-width: 100%; }
-.card { overflow-wrap: anywhere; }
+.card { overflow-wrap: break-word; }
 .card:has(> .table) { overflow-x: auto; }
 pre, code { overflow-wrap: anywhere; }
 
@@ -1360,4 +1371,8 @@ pre, code { overflow-wrap: anywhere; }
   html::before { animation: none; }
   .will-reveal { opacity: 1; transform: none; }
   .button.primary::after { display: none; }
+}
+@media (max-width: 560px) {
+  .card > .tabs button { flex: 1 1 0; padding: 8px 4px; font-size: 0.86rem; gap: 4px; }
+  .card > .tabs button > span[aria-hidden='true'] { display: none; }
 }
