@@ -120,7 +120,7 @@ function Bitcoin({ points, info, onNotice, onChange }: {
     }
   };
   return (
-    <section className="card">
+    <section className="card bitcoin-card">
       <h2>Get your points as <span className="gradient-text">Bitcoin</span></h2>
       <p className="muted">
         We send their worth in Bitcoin at today's price to your Coinbase account, with no fees: 100 points = $1 of BTC,

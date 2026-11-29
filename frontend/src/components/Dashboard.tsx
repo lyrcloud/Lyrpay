@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type Profile, type Statement } from '../lib/api';
 import { currentUser, signOut } from '../lib/auth';
 import { COUNTRIES, currencyName, currencyOf, flag, formatMoney, guessCountry } from '../lib/format';
@@ -22,6 +22,9 @@ const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
 type Action = 'add' | 'send' | 'convert' | 'withdraw';
+const ACTIONS: Action[] = ['add', 'send', 'convert', 'withdraw'];
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', convert: '⇄', withdraw: '🏦' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add', send: 'Send', convert: 'Convert', withdraw: 'Withdraw' };
 
 export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const user = currentUser();
@@ -39,6 +42,13 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
     history.replaceState(null, '', next === 'wallet' ? location.pathname : `#${next}`);
   };
   const [action, setAction] = useState<Action>('add');
+  const actionCard = useRef<HTMLElement>(null);
+  // The balance card's quick buttons open that form and bring it into view when it is off screen (phones)
+  const openAction = (next: Action) => {
+    setAction(next);
+    const card = actionCard.current;
+    if (card && card.getBoundingClientRect().top > innerHeight * 0.6) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   // A receipt email's "Track it" link (lyrpay.com/?tx=<id>) opens that line's details
   const [openTx] = useState(() => new URLSearchParams(location.search).get('tx') ?? '');
   // A receipt's "Track it live" link (lyrpay.com/?track=LP-...) opens that payment's live tracker
@@ -148,18 +158,28 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
         {error && <div className="toast toast-error" role="alert">{error}<button className="link" onClick={() => setError('')}>Dismiss</button></div>}
 
         {tab === 'wallet' && (
-          <div className="grid">
-            <section className="card hero hero-wallet glow">
-              <div className="hero-head">
-                <span className="muted">Total balance</span>
-                <div className="home-pickers">
-                  <select value={profile?.country ?? ''} onChange={e => setHome({ country: e.target.value, currency: currencyOf(e.target.value) })} aria-label="Country">
-                    {COUNTRIES.map(c => <option key={c.code} value={c.code}>{flag(c.code)} {c.name}</option>)}
-                  </select>
-                  <CurrencySelect value={home} onChange={currency => setHome({ currency })} options={currencies} label="Home currency" />
+          <div className="wallet-layout">
+            <section className="card hero hero-wallet glow" data-tilt>
+              <div className="hero-summary">
+                <div className="hero-head">
+                  <span className="muted">Total balance</span>
+                  <div className="home-pickers">
+                    <select value={profile?.country ?? ''} onChange={e => setHome({ country: e.target.value, currency: currencyOf(e.target.value) })} aria-label="Country">
+                      {COUNTRIES.map(c => <option key={c.code} value={c.code}>{flag(c.code)} {c.name}</option>)}
+                    </select>
+                    <CurrencySelect value={home} onChange={currency => setHome({ currency })} options={currencies} label="Home currency" />
+                  </div>
+                </div>
+                <p className="total">{profile ? formatMoney(total, home) : '…'}</p>
+                <div className="quick-actions" role="group" aria-label="Move money">
+                  {ACTIONS.map(a => (
+                    <button key={a} type="button" className={`quick-action${action === a ? ' is-active' : ''}`} aria-pressed={action === a} onClick={() => openAction(a)}>
+                      <span className="quick-icon" aria-hidden="true">{ACTION_ICON[a]}</span>
+                      <span>{ACTION_LABEL[a]}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-              <p className="total">{profile ? formatMoney(total, home) : '…'}</p>
               <ul className="balances">
                 {Object.entries(statement.balances).map(([code, amount]) => (
                   <li key={code} style={{ ['--hue' as string]: String([...code].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360) }}>
@@ -168,31 +188,33 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
                     <strong>{formatMoney(amount, code)}</strong>
                   </li>
                 ))}
-                {!Object.keys(statement.balances).length && <li className="muted">Your balances in each currency will show here.</li>}
+                {!Object.keys(statement.balances).length && <li className="muted balances-empty">Your balances in each currency will show here.</li>}
               </ul>
-            </section>
-
-            <section className="card">
-              <div className="tabs" role="tablist">
-                {(['add', 'send', 'convert', 'withdraw'] as Action[]).map(a => (
-                  <button key={a} role="tab" aria-selected={action === a} onClick={() => setAction(a)}>
-                    <span aria-hidden="true">{{ add: '＋', send: '↗', convert: '⇄', withdraw: '🏦' }[a]}</span>{{ add: 'Add', send: 'Send', convert: 'Convert', withdraw: 'Withdraw' }[a]}
-                  </button>
-                ))}
-              </div>
-              {action === 'add' && <AddMoney {...shared} cardPayments={cardPayments} />}
-              {action === 'send' && <SendMoney {...shared} />}
-              {action === 'convert' && <Convert {...shared} />}
-              {action === 'withdraw' && <Withdraw {...shared} enabled={cardPayments} />}
             </section>
 
             <Verify onNotice={setNotice} />
 
-            <section className="card span-2 activity-card">
-              <h2>Activity</h2>
-              <TrackPayment initial={trackNumber} />
-              <Activity transactions={statement.transactions} openId={openTx} />
-            </section>
+            <div className="wallet-row">
+              <section className="card action-card" ref={actionCard}>
+                <div className="tabs" role="tablist">
+                  {ACTIONS.map(a => (
+                    <button key={a} role="tab" aria-selected={action === a} onClick={() => setAction(a)}>
+                      <span aria-hidden="true">{ACTION_ICON[a]}</span>{ACTION_LABEL[a]}
+                    </button>
+                  ))}
+                </div>
+                {action === 'add' && <AddMoney {...shared} cardPayments={cardPayments} />}
+                {action === 'send' && <SendMoney {...shared} />}
+                {action === 'convert' && <Convert {...shared} />}
+                {action === 'withdraw' && <Withdraw {...shared} enabled={cardPayments} />}
+              </section>
+
+              <section className="card activity-card">
+                <h2>Activity</h2>
+                <TrackPayment initial={trackNumber} />
+                <Activity transactions={statement.transactions} openId={openTx} />
+              </section>
+            </div>
           </div>
         )}
 
