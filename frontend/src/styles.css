@@ -1541,7 +1541,7 @@ body.show-keys .nav button[data-key]::after { opacity: 0.7; }
 
 /* Home page: wider, with the figures in one row */
 .home .auth, .home-section, .home-markets, .home .site-footer { max-width: 1240px; }
-.home .auth { grid-template-columns: 1.15fr 1fr; }
+@media (min-width: 821px) { .home .auth { grid-template-columns: 1.15fr 1fr; } }
 .auth-stats { display: grid; grid-template-columns: repeat(4, auto); justify-content: start; gap: 16px 32px; }
 @media (max-width: 560px) { .auth-stats { grid-template-columns: repeat(2, auto); } }
 
@@ -1576,4 +1576,14 @@ body.show-keys .nav button[data-key]::after { opacity: 0.7; }
 @media (prefers-reduced-motion: reduce) {
   .has-glider.glider-ready::before { transition: none; }
   .main > *, .wallet-row > *, .wallet-layout > * { animation: none; }
+}
+
+/* Home on phones: feature cards as compact rows, icon on the left */
+@media (max-width: 560px) {
+  .feature { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 14px; align-items: start; padding: 14px 16px; }
+  .feature-icon { grid-row: span 2; }
+  .feature h3 { margin: 2px 0 4px; }
+  .feature p { font-size: 0.86rem; }
+  .features { gap: 10px; }
+  .hero-links { display: grid; grid-template-columns: 1fr 1fr; }
 }
