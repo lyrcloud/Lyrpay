@@ -482,3 +482,53 @@ def everything() -> dict[str, list[dict]]:
         elif sk == "COUPON":
             groups["coupons"].append(item)
     return groups
+
+
+# Bank transfers to Lyrpay's Wise account details carry a personal reference, LP + 8 letters/digits (no 0/O/1/I/L,
+# which people misread), so a deposit is credited to whoever it names.
+DEPOSIT_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+DEPOSIT_REFERENCE = re.compile(r"(?<![A-Z0-9])LP ?([2-9A-HJKMNP-Z]{8})(?![A-Z0-9])")
+
+
+def deposit_reference(sub: str) -> str:
+    """The person's bank transfer reference, made once and kept: the same every time they add money."""
+    profile = get_item(f"USER#{sub}", "PROFILE") or {}
+    if profile.get("depositRef"):
+        return profile["depositRef"]
+    import secrets
+    for _ in range(8):
+        code = "LP" + "".join(secrets.choice(DEPOSIT_ALPHABET) for _ in range(8))
+        try:
+            _transact([
+                _put({"pk": f"DEPREF#{code}", "sk": "DEPREF", "sub": sub, "at": _now()}, "attribute_not_exists(pk)"),
+                {"Update": {"TableName": TABLE_NAME, "Key": {"pk": f"USER#{sub}", "sk": "PROFILE"},
+                            "UpdateExpression": "SET depositRef = :c", "ConditionExpression": "attribute_not_exists(depositRef)",
+                            "ExpressionAttributeValues": {":c": code}}},
+            ], AlreadyApplied())
+            return code
+        except AlreadyApplied:
+            # The code was taken, or another request gave the person one first
+            profile = get_item(f"USER#{sub}", "PROFILE") or {}
+            if profile.get("depositRef"):
+                return profile["depositRef"]
+    raise RuntimeError("Couldn't make a deposit reference")
+
+
+def deposit_owner(text: str) -> tuple[str, str] | None:
+    """(sub, reference) for the first Lyrpay reference found in a bank transfer's reference text."""
+    for match in DEPOSIT_REFERENCE.finditer((text or "").upper()):
+        code = "LP" + match.group(1)
+        found = get_item(f"DEPREF#{code}", "DEPREF")
+        if found:
+            return found["sub"], code
+    return None
+
+
+def note_unmatched_deposit(deposit_id: str, **fields) -> bool:
+    """A bank transfer with no Lyrpay reference that matches anyone, kept once for support. True the first time."""
+    try:
+        _transact([_put({"pk": f"WISEIN#{deposit_id}", "sk": "UNMATCHED", "at": _now(), **fields}, "attribute_not_exists(pk)")],
+                  AlreadyApplied())
+        return True
+    except AlreadyApplied:
+        return False

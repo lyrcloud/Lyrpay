@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ApiError, api, type Payouts, type Statement, type TopUpMethod, type TopUpMethods, type WiseAccountType, type WiseInfo } from '../lib/api';
+import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type Payouts, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
+import { useCopy } from './Rewards';
 import { countryName, currencyName, formatMoney } from '../lib/format';
 
 type Props = {
@@ -38,64 +39,86 @@ function useAction() {
   return { busy, error, run };
 }
 
-/** "a, b and c" */
-const listText = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+const ICON: Record<MoneyRoute['kind'], string> = { bank: '🏦', card: '💳', wallet: '👛', local: '📱', crypto: '🪙', paylater: '🗓️' };
+const routeKey = (r: MoneyRoute) => `${r.id}|${r.currency}`;
 
-/** Ways to pay from the person's country, by the same rule for everyone: cards everywhere, plus the local methods
- * switched on in Stripe for that country. */
-function WaysToPay({ currency, home, onWays }: { currency: string; home: string; onWays: (ways: TopUpMethods | null) => void }) {
-  const [ways, setWays] = useState<TopUpMethods | null>(null);
-  useEffect(() => onWays(ways), [ways]);
-  useEffect(() => {
-    // Follows the chosen currency, and the country: changing country also changes the home currency
-    const ask = setTimeout(() => api.topupMethods(currency).then(setWays).catch(() => setWays(null)), 300);
-    return () => clearTimeout(ask);
-  }, [home, currency]);
-  const usd = ways?.currency === currency && ways.chargedIn !== currency && (
-    <p className="hint">
-      Stripe can't charge in {currency}, so you'll pay the US dollar equivalent at today's mid-market rate. Your wallet
-      gets the full amount in {currency}.
-    </p>
-  );
-  const from = ways?.country ? countryName(ways.country) : '';
-  let main;
-  if (ways?.cardsOnly) {
-    main = (
-      <p className="hint">
-        From {from}, pay with {listText(ways.cards)}. Ask your bank to switch on international online payments first.
-        Local wallets and bank transfers aren't available there yet.
-      </p>
-    );
-  } else if (ways?.country && ways.local.length) {
-    const local = ways.local.map(m => (m.currency && m.currency !== currency ? `${m.label} (pay in ${m.currency})` : m.label));
-    main = <p className="hint">From {from}, pay with {listText([...ways.cards, ...local])}, all through Stripe.</p>;
-  } else {
-    main = (
-      <p className="hint">
-        Pay by card, wallet, bank or a local payment method in your country, through Stripe.
-      {ways && !ways.country && ' Choose your country at the top of your wallet to see which ones work where you are.'}
-      </p>
-    );
-  }
+/** Ways to add or withdraw, best first: the recommendation stands out, the rest fold away after the top three */
+function RouteList({ routes, chosen, onChoose, label }: {
+  routes: MoneyRoute[]; chosen: string; onChoose: (key: string) => void; label: string;
+}) {
+  const [all, setAll] = useState(false);
+  const chosenAt = routes.findIndex(r => routeKey(r) === chosen);
+  const shown = all ? routes : routes.slice(0, Math.max(3, chosenAt + 1));
   return (
-    <>
-      {usd}
-      {main}
-    </>
+    <div className="routes" role="radiogroup" aria-label={label}>
+      {shown.map(r => {
+        const key = routeKey(r);
+        const on = key === chosen;
+        return (
+          <button key={key} type="button" role="radio" aria-checked={on} className={`route${r.recommended ? ' best' : ''}`}
+            onClick={() => onChoose(key)}>
+            <span className="route-icon" aria-hidden="true">{ICON[r.kind] ?? '•'}</span>
+            <span className="route-main">
+              <span className="route-title">
+                {r.title}
+                {r.recommended && <span className="route-badge">Best for you</span>}
+              </span>
+              <span className="route-meta">{r.speed} · {r.fee} · {r.provider}</span>
+              {on && (r.why || r.detail) && <span className="route-why">{[r.why && `${r.why}.`, r.detail].filter(Boolean).join(' ')}</span>}
+            </span>
+          </button>
+        );
+      })}
+      {routes.length > shown.length && (
+        <button type="button" className="link align-start" onClick={() => setAll(true)}>
+          More ways ({routes.length - shown.length})
+        </button>
+      )}
+    </div>
   );
 }
 
-export function AddMoney({ currencies, home, cardPayments }: Props & { cardPayments: boolean }) {
+/** Ranked ways for the person, fetched a moment after the currency or amount stops changing */
+function useRoutes(direction: 'add' | 'withdraw', currency: string, amount: string, home: string) {
+  const [routes, setRoutes] = useState<MoneyRoutes | null>(null);
+  const [chosen, setChosen] = useState('');
+  useEffect(() => {
+    if (!currency) return;
+    const ask = setTimeout(() => api.moneyRoutes(direction, currency, Number(amount) ? amount : '')
+      .then(found => {
+        setRoutes(found);
+        // Keep what the person picked if it's still offered; otherwise follow the recommendation
+        setChosen(current => (found.routes.some(r => routeKey(r) === current) ? current : found.routes[0] ? routeKey(found.routes[0]) : ''));
+      })
+      .catch(() => setRoutes({ direction, country: '', home, currency, routes: [] })), 350);
+    return () => clearTimeout(ask);
+  }, [direction, currency, amount, home]);
+  const route = routes?.routes.find(r => routeKey(r) === chosen) ?? null;
+  return { routes, chosen, setChosen, route };
+}
+
+function checkoutMethod(route: MoneyRoute): TopUpMethod {
+  return route.id === 'paypal' ? 'paypal' : route.id === 'dlocal' ? 'dlocal' : 'stripe';
+}
+
+function continueText(route: MoneyRoute | null, busy: boolean) {
+  if (!route) return 'Continue';
+  if (route.id === 'wise_bank') return 'Show bank details';
+  const where = route.id === 'card' ? 'card payment' : route.id === 'paypal' ? 'PayPal' : route.id === 'dlocal' ? 'dLocal' : route.title;
+  return busy ? `Opening ${where}…` : `Continue to ${where}`;
+}
+
+export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice }: Props & { cardPayments: boolean }) {
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(home);
   const [promo, setPromo] = useState('');
   const [promoOpen, setPromoOpen] = useState(false);
   const [bonus, setBonus] = useState<{ text: string; ok: boolean } | null>(null);
-  const [ways, setWays] = useState<TopUpMethods | null>(null);
-  const [method, setMethod] = useState<TopUpMethod>('stripe');
+  const [bank, setBank] = useState(false);
   const { busy, error, run } = useAction();
+  const { routes, chosen, setChosen, route } = useRoutes('add', currency, amount, home);
   useEffect(() => setCurrency(home), [home]);
-  const paypal = !!ways?.paypal;
+  const byBank = route?.id === 'wise_bank';
 
   // Shows the bonus a promo code adds, a moment after typing stops
   useEffect(() => {
@@ -110,46 +133,134 @@ export function AddMoney({ currencies, home, cardPayments }: Props & { cardPayme
   }, [promo, amount, currency]);
 
   const submit = run(async () => {
-    const { url } = await api.topup(amount, currency, bonus?.ok ? promo : '', method);
+    if (!route) return;
+    if (byBank) {
+      setBank(true);
+      return;
+    }
+    const { url } = await api.topup(amount, currency, bonus?.ok ? promo : '', checkoutMethod(route));
     location.href = url;
   });
 
+  if (bank && route) {
+    return <BankTransfer currency={route.currency} amount={amount} wanted={currency} onBack={() => setBank(false)}
+      onStatement={onStatement} onNotice={onNotice} />;
+  }
+
+  const from = routes?.country ? countryName(routes.country) : '';
+  const converted = route && !byBank && route.currency && route.currency !== currency;
   return (
     <form className="form" onSubmit={submit}>
-      <WaysToPay currency={currency} home={home} onWays={setWays} />
       <div className="amount-row">
-        <input inputMode="decimal" placeholder="0.00" required value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
+        <input inputMode="decimal" placeholder="0.00" required={!byBank} value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
         <CurrencySelect value={currency} onChange={setCurrency} options={currencies} />
       </div>
-      {promoOpen ? (
+      {routes === null ? (
+        <p className="empty">Finding the best ways to pay…</p>
+      ) : routes.routes.length ? (
+        <>
+          <p className="hint">{from ? `Best ways to add money from ${from}` : 'Ways to add money'}, sorted for you.
+            {!routes.country && ' Choose your country at the top of your wallet for local options.'}</p>
+          <RouteList routes={routes.routes} chosen={chosen} onChoose={setChosen} label="Add money with" />
+        </>
+      ) : (
+        <p className="empty">{cardPayments ? 'No way to add money is open right now. Try again soon.' : 'Card payments are being switched on. Check back soon.'}</p>
+      )}
+      {converted && (
+        <p className="hint">This is charged in {route.currency} at today's mid-market rate. Your wallet gets the full amount in {currency}.</p>
+      )}
+      {!byBank && (promoOpen ? (
         <label>Promo code
           <input value={promo} onChange={e => setPromo(e.target.value.toUpperCase())} placeholder="e.g. WELCOME10" autoComplete="off" spellCheck={false} />
           {bonus && <span className={bonus.ok ? 'promo-ok' : 'promo-bad'}>{bonus.text}</span>}
         </label>
       ) : (
         <button type="button" className="link align-start" onClick={() => setPromoOpen(true)}>Have a promo code?</button>
+      ))}
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="button primary" disabled={busy || !route}>{continueText(route, busy)}</button>
+    </form>
+  );
+}
+
+/** Lyrpay's own bank details on Wise, in the currency the person sends, with their personal reference */
+function BankTransfer({ currency, amount, wanted, onBack, onStatement, onNotice }: {
+  currency: string; amount: string; wanted: string; onBack: () => void;
+  onStatement: (statement: Statement) => void; onNotice: (text: string) => void;
+}) {
+  const [details, setDetails] = useState<BankDetails | null>(null);
+  const [send, setSend] = useState(currency);
+  const [option, setOption] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const { copied, copy } = useCopy();
+  const { busy, error, run } = useAction();
+
+  useEffect(() => {
+    setLoadError('');
+    api.bankDetails(send).then(found => { setDetails(found); setOption(0); }).catch(err => setLoadError(err.message));
+  }, [send]);
+
+  const check = run(async () => {
+    const result = await api.checkBankTransfer();
+    onStatement(result);
+    onNotice(result.found
+      ? 'Your bank transfer arrived and is on your balance.'
+      : "Not here yet. We add it as soon as it reaches us, usually within 15 minutes of your bank sending it, and email you a receipt.");
+  });
+
+  if (loadError) {
+    return (
+      <div className="form">
+        <p className="error" role="alert">{loadError}</p>
+        <button type="button" className="link align-start" onClick={onBack}>← Other ways to pay</button>
+      </div>
+    );
+  }
+  if (!details) return <p className="empty">Loading bank details…</p>;
+  const shownOption = details.options[option] ?? details.options[0];
+  const sum = Number(amount) && send === wanted ? formatMoney(amount, send) : `${send}`;
+  const row = (label: string, value: string, strong = false) => (
+    <div className={`bank-row${strong ? ' strong' : ''}`} key={label}>
+      <dt>{label}</dt>
+      <dd>
+        <span className="mono">{value}</span>
+        <button type="button" className="copy" onClick={() => copy(value)} aria-label={`Copy ${label}`}>
+          {copied === value ? 'Copied' : 'Copy'}
+        </button>
+      </dd>
+    </div>
+  );
+
+  return (
+    <form className="form" onSubmit={check}>
+      <button type="button" className="link align-start" onClick={onBack}>← Other ways to pay</button>
+      {details.test && <p className="hint"><span className="badge soon">Test mode</span> Wise sandbox: no real money moves.</p>}
+      <label>Send in
+        <CurrencySelect value={details.currency} onChange={setSend} options={details.currencies} label="Currency to send" />
+      </label>
+      {details.options.length > 1 && (
+        <div className="segmented" role="group" aria-label="From">
+          {details.options.map((o, i) => (
+            <button key={o.type + i} type="button" aria-pressed={i === option} onClick={() => setOption(i)}>
+              {o.type === 'LOCAL' ? `From a ${details.currency} bank` : 'From abroad (SWIFT)'}
+            </button>
+          ))}
+        </div>
+      )}
+      <ol className="bank-steps">
+        <li>Open your bank app and make a transfer of {sum} to the account below.</li>
+        <li>Put your reference <strong className="mono">{details.reference}</strong> in the reference or description field. It's how we know the money is yours.</li>
+        <li>We add it to your balance in {details.currency} as soon as it arrives. Lyrpay charges no fee; your bank may.</li>
+      </ol>
+      <dl className="bank-details">
+        {row('Reference (required)', details.reference, true)}
+        {shownOption?.rows.map(r => row(r.label, r.value))}
+      </dl>
+      {details.currency !== wanted && (
+        <p className="hint">Your wallet gets {details.currency}. Convert it to {wanted} any time in Convert.</p>
       )}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy || !cardPayments} onClick={() => setMethod('stripe')}>
-        {busy && method === 'stripe' ? 'Opening checkout…' : 'Continue to payment'}
-      </button>
-      {paypal && (
-        <button className="button paypal" disabled={busy} onClick={() => setMethod('paypal')}>
-          {busy && method === 'paypal' ? 'Opening PayPal…' : 'Pay with PayPal'}
-        </button>
-      )}
-      {paypal && ways?.currency === currency && ways.paypalChargedIn && ways.paypalChargedIn !== currency && (
-        <p className="hint">PayPal can't charge in {currency}, so PayPal takes the US dollar equivalent. Your wallet gets the full amount in {currency}.</p>
-      )}
-      {ways?.paypalTest && <p className="hint">PayPal is in test mode (admins only): pay with a PayPal sandbox account.</p>}
-      {ways?.dlocal && (
-        <button className="button" disabled={busy} onClick={() => setMethod('dlocal')}>
-          {busy && method === 'dlocal' ? 'Opening dLocal…' : 'Pay with local methods'}
-        </button>
-      )}
-      {ways?.dlocal && <p className="hint">Pix, OXXO, Boleto, PSE, bank transfer, cash and local cards, through dLocal.</p>}
-      {ways?.dlocalTest && <p className="hint">dLocal is in test mode (admins only): pay with card 4111 1111 1111 1111.</p>}
-      {!cardPayments && <p className="hint">Card payments are being switched on. Check back soon.</p>}
+      <button className="button primary" disabled={busy}>{busy ? 'Checking…' : "I've sent it"}</button>
     </form>
   );
 }
@@ -347,9 +458,11 @@ function WiseBankForm({ currency, onSaved, onCancel }: { currency: string; onSav
 }
 
 /** Withdrawals through Wise: from any balance, to a bank account in that currency, after Wise's fee */
-function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise }: Props & { wise: WiseInfo; onWise: (wise: WiseInfo) => void }) {
+function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise, start }: Props & {
+  wise: WiseInfo; onWise: (wise: WiseInfo) => void; start?: string;
+}) {
   const held = Object.keys(balances).filter(code => Number(balances[code]) > 0);
-  const [currency, setCurrency] = useState(held.find(c => wise.accounts[c]) ?? held[0] ?? 'EUR');
+  const [currency, setCurrency] = useState((start && held.includes(start) ? start : '') || (held.find(c => wise.accounts[c]) ?? held[0] ?? 'EUR'));
   const [amount, setAmount] = useState('');
   const [editing, setEditing] = useState(false);
   const [quote, setQuote] = useState<{ text: string; ok: boolean } | null>(null);
@@ -373,6 +486,9 @@ function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise }: Props &
   });
 
   if (!held.length) return <p className="empty">Add money first, then withdraw it to your bank in any currency.</p>;
+  const convertFirst = start && !held.includes(start) && (
+    <p className="hint">You don't hold any {start} yet. Convert to {start} first to be paid in it, or withdraw from a currency you hold.</p>
+  );
   const picker = <CurrencySelect value={currency} onChange={code => { setCurrency(code); setEditing(false); }} options={held} />;
   const testMode = wise.test && <p className="hint"><span className="badge soon">Test mode</span> Wise sandbox: no real money is sent.</p>;
 
@@ -380,6 +496,7 @@ function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise }: Props &
     return (
       <div className="form">
         {testMode}
+        {convertFirst}
         <label>Withdraw in {picker}</label>
         <WiseBankForm currency={currency} onSaved={info => { onWise(info); setEditing(false); }}
           onCancel={account ? () => setEditing(false) : undefined} />
@@ -390,6 +507,7 @@ function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise }: Props &
   return (
     <form className="form" onSubmit={submit}>
       {testMode}
+      {convertFirst}
       <div className="amount-row">
         <input inputMode="decimal" placeholder="0.00" required value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
         {picker}
@@ -405,7 +523,10 @@ function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise }: Props &
 
 export function Withdraw(props: Props & { enabled: boolean }) {
   const [payouts, setPayouts] = useState<Payouts | null>(null);
-  const [rail, setRail] = useState<'wise' | 'main'>('wise');
+  // Ranked for the balance the person holds most of, so the first suggestion is one they can use now
+  const held = Object.keys(props.balances).filter(c => Number(props.balances[c]) > 0)
+    .sort((a, b) => Number(props.balances[b]) - Number(props.balances[a]));
+  const { routes, chosen, setChosen, route } = useRoutes('withdraw', held[0] ?? props.home, '', props.home);
 
   useEffect(() => {
     api.payouts().then(setPayouts).catch(() => setPayouts(null));
@@ -413,14 +534,14 @@ export function Withdraw(props: Props & { enabled: boolean }) {
 
   const wise = payouts?.wise;
   if (!wise) return <MainWithdraw {...props} payouts={payouts} setPayouts={setPayouts} />;
+  const list = routes?.routes ?? [];
+  const viaWise = route ? route.id === 'wise_payout' : true;
   return (
     <>
-      <div className="segmented" role="group" aria-label="Withdraw with">
-        <button type="button" aria-pressed={rail === 'wise'} onClick={() => setRail('wise')}>Any currency · Wise</button>
-        <button type="button" aria-pressed={rail === 'main'} onClick={() => setRail('main')}>{payouts.currency} · {payouts.provider === 'plaid' ? 'Plaid' : 'Stripe'}</button>
-      </div>
-      {rail === 'wise'
-        ? <WiseWithdraw {...props} wise={wise} onWise={info => setPayouts({ ...payouts, wise: info })} />
+      {list.length > 1 && <RouteList routes={list} chosen={chosen} onChoose={setChosen} label="Withdraw with" />}
+      {viaWise
+        ? <WiseWithdraw key={route?.currency ?? ''} {...props} wise={wise} start={route?.currency}
+            onWise={info => setPayouts({ ...payouts, wise: info })} />
         : <MainWithdraw {...props} payouts={payouts} setPayouts={setPayouts} />}
     </>
   );

@@ -259,3 +259,90 @@ def get_transfer(transfer_id: int) -> dict:
 
 def cancel(transfer_id: int) -> dict:
     return _request("PUT", f"/v1/transfers/{transfer_id}/cancel")
+
+
+# --- Adding money by bank transfer: people pay Lyrpay's own Wise account details with their personal reference ---
+
+DETAILS_KEEP_FOR = 3600
+_details: tuple[float, list] | None = None
+
+
+def _detail_rows(option: dict) -> list[dict]:
+    """[{label, value}] from one receive option of Wise's account details (local or international/SWIFT)."""
+    rows = []
+    for item in option.get("details") or option.get("fields") or []:
+        if item.get("hidden"):
+            continue
+        label = item.get("title") or item.get("label") or item.get("type") or ""
+        value = item.get("body") or item.get("value") or ""
+        if isinstance(value, dict):
+            value = value.get("text") or value.get("value") or ""
+        if label and value:
+            rows.append({"label": str(label), "value": str(value), "type": str(item.get("type") or "")})
+    return rows
+
+
+def account_details() -> list[dict]:
+    """Lyrpay's receiving bank details on Wise, one entry per currency that has them open:
+    [{currency, title, options: [{type: LOCAL|INTERNATIONAL, title, rows: [{label, value, type}]}]}]. Read once an hour."""
+    global _details
+    if _details and time.monotonic() - _details[0] < DETAILS_KEEP_FOR:
+        return _details[1]
+    found = _request("GET", f"/v1/profiles/{profile_id()}/account-details")
+    out = []
+    for entry in found if isinstance(found, list) else []:
+        if str(entry.get("status") or "ACTIVE").upper() != "ACTIVE" or entry.get("deprecated"):
+            continue
+        currency = entry.get("currency")
+        code = (currency.get("code") if isinstance(currency, dict) else currency) or ""
+        options = []
+        for option in entry.get("receiveOptions") or []:
+            rows = _detail_rows(option)
+            if rows:
+                kind = str(option.get("type") or "LOCAL").upper()
+                options.append({"type": kind, "title": option.get("title") or ("SWIFT / international" if kind != "LOCAL" else "Local transfer"),
+                                "rows": rows})
+        if code and options:
+            # Local details first: cheaper and faster for the sender than SWIFT
+            options.sort(key=lambda o: o["type"] != "LOCAL")
+            out.append({"currency": code.upper(), "title": entry.get("title") or "", "options": options})
+    _details = (time.monotonic(), out)
+    return out
+
+
+def receive_currencies() -> set[str]:
+    """Currencies people can send to Lyrpay by bank transfer. Empty while Wise is off or doesn't answer."""
+    if not keys():
+        return set()
+    try:
+        return {entry["currency"] for entry in account_details()}
+    except WiseError as error:
+        logger.warning("Wise wouldn't list Lyrpay's account details: %s", error)
+        return set()
+
+
+def balances() -> list[dict]:
+    """Lyrpay's Wise balances: [{id, currency}]."""
+    found = _request("GET", f"/v4/profiles/{profile_id()}/balances", params={"types": "STANDARD"})
+    return [{"id": b["id"], "currency": str(b.get("currency") or (b.get("amount") or {}).get("currency") or "").upper()}
+            for b in (found if isinstance(found, list) else []) if b.get("id")]
+
+
+def deposits(balance_id: int, currency: str, since: str, until: str) -> list[dict]:
+    """Bank transfers received into one Wise balance between two ISO times:
+    [{id, amount, currency, reference, sender, at}]. Only deposits: conversions, refunds and Lyrpay's own moves are left out."""
+    found = _request("GET", f"/v1/profiles/{profile_id()}/balance-statements/{balance_id}/statement.json",
+                     params={"currency": currency, "intervalStart": since, "intervalEnd": until, "type": "COMPACT"})
+    out = []
+    for tx in (found or {}).get("transactions") or []:
+        details = tx.get("details") or {}
+        amount = tx.get("amount") or {}
+        if tx.get("type") != "CREDIT" or str(details.get("type") or "").upper() != "DEPOSIT" or not tx.get("referenceNumber"):
+            continue
+        out.append({
+            "id": str(tx["referenceNumber"]), "amount": Decimal(str(amount.get("value", "0"))),
+            "currency": str(amount.get("currency") or currency).upper(),
+            "reference": " ".join(str(details.get(k) or "") for k in ("paymentReference", "description")),
+            "sender": str(details.get("senderName") or ""), "at": str(tx.get("date") or ""),
+        })
+    return out

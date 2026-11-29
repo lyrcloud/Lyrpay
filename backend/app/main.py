@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, merchants, lyrbot, mail, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
+from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, merchants, lyrbot, mail, money_routes, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
 from app.auth import User, current_user
 from app.money import exponent, from_minor, parse_amount, quantize
 
@@ -781,6 +781,157 @@ def topup_methods_for_me(currency: str = "", user: User = Depends(checked_user))
         # dLocal: local ways to pay where dLocal Go collects (admins see it anywhere, to try it)
         "dlocal": dlocal, "dlocalTest": dlocal and dlocal_client.env() == "sandbox",
     }
+
+
+# --- One ranked list of ways to add or withdraw money, for the person's country and currency (money_routes.py) ---
+
+BANK_COUNTERPARTY = "Bank transfer"
+COUNTERPARTY_ROUTE = {"Stripe": "card", "PayPal": "paypal", "dLocal": "dlocal", BANK_COUNTERPARTY: "wise_bank"}
+
+
+def bank_topups(email: str) -> bool:
+    """Adding money by bank transfer to Lyrpay's Wise account details: live Wise for everyone, sandbox for admins only."""
+    return wise_payouts(email)
+
+
+def used_routes(sub: str) -> set[str]:
+    """The ways the person has added or withdrawn money before (and it didn't fail)."""
+    used = set()
+    for tx in ledger.transactions(sub, 40):
+        if tx.get("status") == "failed":
+            continue
+        if tx.get("kind") == "topup":
+            used.add(COUNTERPARTY_ROUTE.get(tx.get("counterparty", ""), ""))
+        elif tx.get("kind") == "withdraw":
+            used.add("wise_payout" if tx.get("rail") == "wise" else "bank_payout")
+    return used - {""}
+
+
+@app.get("/api/money/routes")
+def money_routes_for_me(direction: str = "add", currency: str = "", amount: str = "", user: User = Depends(checked_user)):
+    """Every way the person can add (direction=add) or withdraw money right now, best first, each with why."""
+    profile = ledger.ensure_profile(user)
+    country = (profile.get("country") or "").upper()
+    home = (profile.get("currency") or "USD").upper()
+    wanted = currency_code(currency) if currency else home
+    usd = None
+    if amount:
+        try:
+            usd = rewards.usd_value(parse_amount(amount, wanted), wanted)
+        except (ValueError, ArithmeticError, KeyError):
+            usd = None
+    if direction == "withdraw":
+        wise_on = wise_payouts(user.email)
+        try:
+            main = payouts_main(user, profile)
+        except HTTPException:
+            main = None
+        routes = money_routes.withdraw_routes(country=country, home=home, wise_on=wise_on,
+                                              wise_open=wise_on and wise_client.route_open(home),
+                                              wise_source=wise_client.source(), main=main)
+    else:
+        dlocal = dlocal_topups(user.email) and (country in dlocal_client.COUNTRIES or user.email in ADMIN_EMAILS)
+        routes = money_routes.add_routes(
+            country=country, home=home, wanted=wanted,
+            receivable=wise_client.receive_currencies() if bank_topups(user.email) else set(),
+            stripe_ways=topup_methods.for_country(country), paypal=paypal_topups(user.email),
+            paypal_currency=wanted if wanted in paypal_client.CURRENCIES else "USD", dlocal=dlocal,
+            card_on=bool(stripe_client.secret_key()), card_currency=wanted if stripe_client.chargeable(wanted) else "USD",
+        )
+    return {
+        "direction": "withdraw" if direction == "withdraw" else "add", "country": country, "home": home, "currency": wanted,
+        "routes": money_routes.rank(routes, home=home, wanted=wanted, usd_amount=usd, used=used_routes(user.sub)),
+    }
+
+
+@app.get("/api/topup/bank")
+def topup_bank(currency: str = "", user: User = Depends(checked_user)):
+    """Lyrpay's bank details to send a transfer to, in a currency, and the person's own reference that credits it."""
+    if not bank_topups(user.email):
+        raise HTTPException(status_code=503, detail="Bank transfers aren't switched on yet. Pay by card instead.")
+    details = wise_call(wise_client.account_details)
+    if not details:
+        raise HTTPException(status_code=503, detail="Bank transfers aren't switched on yet. Pay by card instead.")
+    profile = ledger.ensure_profile(user)
+    codes = {d["currency"] for d in details}
+    home = (profile.get("currency") or "USD").upper()
+    chosen = currency.upper() if currency.upper() in codes else money_routes.bank_in_currency(
+        (profile.get("country") or "").upper(), home, home, codes)
+    entry = next(d for d in details if d["currency"] == chosen)
+    return {
+        "currency": chosen, "currencies": sorted(codes), "reference": ledger.deposit_reference(user.sub),
+        "options": entry["options"], "test": wise_client.env() == "sandbox",
+    }
+
+
+def wise_time(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def scan_bank_deposits(days: int = 3) -> dict:
+    """Credit bank transfers that reached Lyrpay's Wise balances with a person's reference, each once (by Wise's own
+    reference number). Ones without a known reference are kept for support, not credited."""
+    outcome = {"credited": 0, "unmatched": 0, "subs": []}
+    current = wise_client.env()
+    if not current:
+        return outcome
+    now = datetime.now(timezone.utc)
+    since, until = wise_time(now - timedelta(days=days)), wise_time(now)
+    for balance in wise_client.balances():
+        for deposit in wise_client.deposits(balance["id"], balance["currency"], since, until):
+            ref = f"wisein_{deposit['id']}"
+            if ledger.get_item(f"TOPUP#{ref}", "TOPUP"):
+                continue
+            owner = ledger.deposit_owner(deposit["reference"])
+            try:
+                currency = currency_code(deposit["currency"])
+            except ValueError:
+                owner = None
+            if not owner or deposit["amount"] <= 0:
+                if ledger.note_unmatched_deposit(deposit["id"], amount=str(deposit["amount"]), currency=deposit["currency"],
+                                                 sender=deposit["sender"][:120], reference=deposit["reference"][:200],
+                                                 depositAt=deposit["at"]):
+                    logger.warning("Wise deposit %s (%s %s from %s) has no Lyrpay reference: held for support",
+                                   deposit["id"], deposit["amount"], deposit["currency"], deposit["sender"])
+                outcome["unmatched"] += 1
+                continue
+            sub = owner[0]
+            if current == "sandbox":
+                # Sandbox deposits are pretend money: only admins' wallets may receive them
+                if (ledger.get_item(f"USER#{sub}", "PROFILE") or {}).get("email") not in ADMIN_EMAILS:
+                    continue
+            credited = credit_payment(sub, ref, currency, quantize(deposit["amount"], currency), "", BANK_COUNTERPARTY)
+            if credited["credited"]:
+                outcome["credited"] += 1
+                outcome["subs"].append(sub)
+                logger.info("Credited Wise deposit %s: %s %s", deposit["id"], deposit["amount"], currency)
+    return outcome
+
+
+def sweep_bank_deposits() -> dict:
+    try:
+        found = scan_bank_deposits()
+    except wise_client.WiseError as error:
+        logger.warning("Checking Wise deposits: %s", error)
+        return {"error": str(error)}
+    return {"credited": found["credited"], "unmatched": found["unmatched"]}
+
+
+BANK_CHECK_GAP = 20
+_bank_checked = 0.0
+
+
+@app.post("/api/topup/bank/check")
+def topup_bank_check(user: User = Depends(checked_user)):
+    """"I've sent it": look for the person's transfer now rather than at the next sweep."""
+    global _bank_checked
+    if not bank_topups(user.email):
+        raise HTTPException(status_code=503, detail="Bank transfers aren't switched on yet.")
+    found = 0
+    if time.monotonic() - _bank_checked > BANK_CHECK_GAP:
+        _bank_checked = time.monotonic()
+        found = wise_call(scan_bank_deposits, 2)["subs"].count(user.sub)
+    return {"found": found, **statement(user.sub, is_admin(user))}
 
 
 class TopUpConfirm(BaseModel):

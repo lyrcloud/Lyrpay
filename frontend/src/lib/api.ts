@@ -6,6 +6,16 @@ export type TopUpMethods = {
   dlocal?: boolean; dlocalTest?: boolean;
 };
 export type TopUpMethod = 'stripe' | 'paypal' | 'dlocal';
+/** One way to add or withdraw money, scored for the person's country and currency (backend money_routes.py) */
+export type MoneyRoute = {
+  id: string; title: string; kind: 'bank' | 'card' | 'wallet' | 'local' | 'crypto' | 'paylater'; provider: string;
+  speed: string; fee: string; currency: string; detail: string; score: number; why: string; recommended?: boolean;
+};
+export type MoneyRoutes = { direction: 'add' | 'withdraw'; country: string; home: string; currency: string; routes: MoneyRoute[] };
+export type BankDetails = {
+  currency: string; currencies: string[]; reference: string; test: boolean;
+  options: { type: string; title: string; rows: { label: string; value: string; type: string }[] }[];
+};
 export type Profile = { name: string; email: string; phone: string; currency: string; country: string };
 
 export type Transaction = {
@@ -229,6 +239,10 @@ export const api = {
   rates: (base: string) => request<{ base: string; updated: string; rates: Record<string, number> }>(`/rates?base=${base}`),
   crypto: (vs: string) => request<{ vs: string; coins: Coin[] }>(`/crypto/markets?vs=${vs.toLowerCase()}`),
   stocks: (group: StockGroup) => request<{ group: StockGroup; quotes: Quote[] }>(`/stocks/markets?group=${group}`),
+  moneyRoutes: (direction: 'add' | 'withdraw', currency: string, amount = '') =>
+    request<MoneyRoutes>(`/money/routes?${new URLSearchParams({ direction, currency, amount })}`),
+  bankDetails: (currency = '') => request<BankDetails>(`/topup/bank?${new URLSearchParams({ currency })}`),
+  checkBankTransfer: () => post<{ found: number } & Statement>('/topup/bank/check', {}),
   topupMethods: (currency: string) => request<TopUpMethods>(`/topup/methods?${new URLSearchParams({ currency })}`),
   topup: (amount: string, currency: string, coupon = '', method: TopUpMethod = 'stripe') =>
     post<{ url: string }>('/topup', { amount, currency, coupon, method }),
