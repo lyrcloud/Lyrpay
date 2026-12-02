@@ -229,7 +229,7 @@ export type WiseAccountType = { type: string; title: string; fields: { name: str
 const post = <T>(path: string, body: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
 export const api = {
-  config: () => request<{ cardPayments: boolean; fxFeeBps: number }>('/config'),
+  config: () => request<{ cardPayments: boolean; paypal?: boolean; wise?: boolean; fxFeeBps: number }>('/config'),
   // Amounts always as text, like the statement's lines, so the wallet's code never meets a number
   track: (number: string) => request<{ tx: Transaction }>(`/track/${encodeURIComponent(number)}`)
     .then(r => ({ tx: { ...r.tx, amount: String(r.tx.amount), ...(r.tx.toAmount != null ? { toAmount: String(r.tx.toAmount) } : {}) } })),

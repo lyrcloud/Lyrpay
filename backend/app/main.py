@@ -136,7 +136,8 @@ def health():
 
 @app.get("/api/config")
 def config():
-    return {"cardPayments": bool(stripe_client.secret_key()), "paypal": paypal_client.env() == "live", "fxFeeBps": int(FX_FEE_BPS)}
+    return {"cardPayments": bool(stripe_client.secret_key()), "paypal": paypal_client.env() == "live",
+            "wise": wise_client.env() == "live", "fxFeeBps": int(FX_FEE_BPS)}
 
 
 def visitor_ip(request: Request) -> str:

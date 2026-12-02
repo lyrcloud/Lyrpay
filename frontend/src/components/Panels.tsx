@@ -159,16 +159,17 @@ export function Activity({ transactions, openId = '' }: { transactions: Transact
   );
 }
 
-type Provider = { name: string; kind: string; status: 'live' | 'soon' };
+type Provider = { name: string; kind: string; status: 'live' | 'soon'; key?: 'paypal' | 'wise' };
 
-// What actually moves money today vs. rails that need partner accounts and API approval first
+// What actually moves money today vs. rails that need partner accounts and API approval first.
+// key: shown live only while the server has that provider's live keys (/api/config)
 const PROVIDERS: Provider[] = [
   { name: 'Stripe', kind: 'Cards, wallets and local methods in 135+ currencies', status: 'live' },
   { name: 'Lyrpay transfers', kind: 'Instant payments between Lyrpay accounts', status: 'live' },
   { name: 'Bank withdrawals', kind: 'To your bank account via Stripe Connect', status: 'live' },
   { name: 'Web3 wallets', kind: 'MetaMask, Coinbase Wallet and other browser wallets', status: 'live' },
-  { name: 'PayPal', kind: 'PayPal and Venmo balances', status: 'soon' },
-  { name: 'Wise', kind: 'Bank payouts in 40+ currencies', status: 'soon' },
+  { name: 'PayPal', kind: 'PayPal and Venmo balances', status: 'soon', key: 'paypal' },
+  { name: 'Wise', kind: 'Bank payouts in 40+ currencies', status: 'soon', key: 'wise' },
   { name: 'Western Union', kind: 'Cash pickup in 200+ countries', status: 'soon' },
   { name: 'Ria', kind: 'Cash pickup and bank deposits', status: 'soon' },
   { name: 'Robinhood', kind: 'Stocks and crypto', status: 'soon' },
@@ -188,6 +189,11 @@ const CHAINS: Record<string, string> = {
 export function Connections() {
   const [wallet, setWallet] = useState<{ address: string; chain: string; balance: string } | null>(null);
   const [error, setError] = useState('');
+  const [liveKeys, setLiveKeys] = useState<{ paypal?: boolean; wise?: boolean }>({});
+
+  useEffect(() => {
+    api.config().then(c => setLiveKeys({ paypal: c.paypal, wise: c.wise })).catch(() => {});
+  }, []);
 
   const connect = async () => {
     setError('');
@@ -217,12 +223,15 @@ export function Connections() {
         {error && <p className="error">{error}</p>}
       </div>
       <ul className="providers">
-        {PROVIDERS.map(p => (
-          <li key={p.name}>
-            <div><strong>{p.name}</strong><span>{p.kind}</span></div>
-            <span className={`badge ${p.status}`}>{p.status === 'live' ? 'Live' : 'Coming soon'}</span>
-          </li>
-        ))}
+        {PROVIDERS.map(p => {
+          const status = p.key && liveKeys[p.key] ? 'live' : p.status;
+          return (
+            <li key={p.name}>
+              <div><strong>{p.name}</strong><span>{p.kind}</span></div>
+              <span className={`badge ${status}`}>{status === 'live' ? 'Live' : 'Coming soon'}</span>
+            </li>
+          );
+        })}
       </ul>
     </>
   );
