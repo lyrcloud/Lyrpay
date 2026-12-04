@@ -11,6 +11,14 @@ Parameters:
     Type: String
     Default: us-east-1_elNSe2VTE
     Description: The Lyr account pool shared with Lyrtrip (email, mobile number and Google sign-in).
+  LyrcloudUserPoolId:
+    Type: String
+    Default: us-east-1_cWNxc9tns
+    Description: The Lyrcloud pool (Lyrcloud repo, lyrcloud-cognito), whose accounts sign in here too. deploy.sh fills it in.
+  PhoneAuthUrl:
+    Type: String
+    Default: https://73j9469lxd.execute-api.us-east-1.amazonaws.com
+    Description: Lyrtrip's API, which sends and checks mobile sign-in codes.
   FxFeeBps:
     Type: Number
     Default: 50
@@ -51,6 +59,8 @@ Globals:
       Variables:
         COGNITO_REGION: !Ref AWS::Region
         COGNITO_USER_POOL_ID: !Ref UserPoolId
+        LYRCLOUD_USER_POOL_ID: !Ref LyrcloudUserPoolId
+        PHONE_AUTH_URL: !Ref PhoneAuthUrl
         COGNITO_CLIENT_ID: !Ref WebClient
         LEDGER_TABLE: !Ref LedgerTable
         ALLOWED_ORIGINS: !Sub '${PrimaryOrigin},https://lyrpay.com,https://www.lyrpay.com,http://localhost:5173'

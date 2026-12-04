@@ -30,6 +30,13 @@ save_secret() {  # save_secret <name> <json file>
   echo "   saved $1"
 }
 
+# Each app's payment callback, from its stack in this AWS account (override with LYRTRIP_API_URL and the like).
+stack_output() { aws cloudformation describe-stacks --region $REGION --stack-name "$1" \
+  --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]" --output text 2>/dev/null | sed 's|/$||;s|^None$||'; }
+export LYRTRIP_API_URL="${LYRTRIP_API_URL:-https://73j9469lxd.execute-api.us-east-1.amazonaws.com}"
+export LYRCLOUD_DOMAINS_API_URL="${LYRCLOUD_DOMAINS_API_URL:-$(stack_output lyrcloud-domains DomainsApiBaseUrl)}"
+export LYRSOFT_API_URL="${LYRSOFT_API_URL:-$(stack_output lyrsoft-work-api WorkApiBaseUrl)}"
+
 echo "1/4 Registering in Lyrpay: $ONLY"
 cd "$LYRPAY_BACKEND"
 . .venv/bin/activate
@@ -41,13 +48,13 @@ apps = [
     {"id": "lyrshop", "name": "Lyrshop", "webhookUrl": "https://lyrshop.com/orders/lyrpay/callback",
      "returnOrigins": "https://lyrshop.com https://www.lyrshop.com"},
     {"id": "lyrtrip", "name": "Lyrtrip",
-     "webhookUrl": "https://73j9469lxd.execute-api.us-east-1.amazonaws.com/api/lyrpay/callback",
+     "webhookUrl": f"{os.environ['LYRTRIP_API_URL']}/api/lyrpay/callback",
      "returnOrigins": "https://www.lyrtrip.com https://lyrtrip.com"},
     {"id": "lyrcloud", "name": "Lyrcloud",
-     "webhookUrl": "https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com/public/lyrpay/callback",
+     "webhookUrl": f"{os.environ['LYRCLOUD_DOMAINS_API_URL']}/public/lyrpay/callback",
      "returnOrigins": "https://www.lyrcloud.com https://lyrcloud.com"},
     {"id": "lyrsoft", "name": "Lyrsoft",
-     "webhookUrl": "https://zub5am2gj4.execute-api.us-east-1.amazonaws.com/public/lyrpay/callback",
+     "webhookUrl": f"{os.environ['LYRSOFT_API_URL']}/public/lyrpay/callback",
      "returnOrigins": "https://lyrsoft.com https://www.lyrsoft.com"},
 ]
 for app in apps:
