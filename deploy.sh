@@ -8,7 +8,21 @@ cd "$(dirname "$0")"
 
 STACK=${STACK_NAME:-lyrpay}
 REGION=${AWS_REGION:-us-east-1}
+# Account-specific values come from the stacks Lyrpay shares, in whichever AWS account this deploys to: the Lyr
+# account pool (Lyrtrip repo, stack lyrtrip-cognito) and the Lyrcloud pool (Lyrcloud repo, lyrcloud-account-api).
+stack_value() {  # stack_value <stack> <Outputs|Parameters> <key>
+  local kind=$2 key=OutputKey value=OutputValue
+  [ "$kind" = Parameters ] && key=ParameterKey value=ParameterValue
+  local v
+  v=$(aws cloudformation describe-stacks --stack-name "$1" --region "$REGION" \
+    --query "Stacks[0].$kind[?$key=='$3'].$value | [0]" --output text 2>/dev/null || true)
+  [ "$v" = "None" ] && v=""
+  echo "$v"
+}
+LYR_POOL_ID=${LYR_POOL_ID:-$(stack_value lyrtrip-cognito Outputs UserPoolId)}
+LYRCLOUD_POOL_ID=${LYRCLOUD_POOL_ID:-$(stack_value lyrcloud-account-api Parameters UserPoolId)}
 # Hosted UI of the Lyr account pool shared with Lyrtrip
+COGNITO_DOMAIN=${COGNITO_DOMAIN:-$(stack_value lyrtrip-cognito Outputs HostedUiDomain)}
 COGNITO_DOMAIN=${COGNITO_DOMAIN:-lyrtrip-auth.auth.us-east-1.amazoncognito.com}
 
 output() {
@@ -32,6 +46,11 @@ KEPT=()
 # Lyrbot's Gemini key is the one shared by the Lyr sites unless GEMINI_SECRET_NAME says otherwise
 KEPT+=("GeminiSecretName=${GEMINI_SECRET_NAME:-lyrsoft/gemini}")
 [ -n "$CERTIFICATE_ARN" ] && KEPT+=("CertificateArn=$CERTIFICATE_ARN")
+[ -n "$LYR_POOL_ID" ] && KEPT+=("UserPoolId=$LYR_POOL_ID")
+[ -n "$LYRCLOUD_POOL_ID" ] && KEPT+=("LyrcloudUserPoolId=$LYRCLOUD_POOL_ID")
+# Lyrtrip's API (mobile sign-in codes): LYRTRIP_API_URL changes it, otherwise the stack keeps its value
+PHONE_AUTH_URL=${LYRTRIP_API_URL:-$(previous PhoneAuthUrl)}
+[ -n "$PHONE_AUTH_URL" ] && KEPT+=("PhoneAuthUrl=$PHONE_AUTH_URL")
 [ -n "$STRIPE_PUBLISHABLE_KEY" ] && KEPT+=("StripePublishableKey=$STRIPE_PUBLISHABLE_KEY")
 [ -n "$CARD_TERMS_URL" ] && KEPT+=("CardTermsUrl=$CARD_TERMS_URL")
 

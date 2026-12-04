@@ -227,3 +227,26 @@ cp .env.example .env   # fill COGNITO_CLIENT_ID from the stack output UserPoolCl
 
 cd frontend && npm install && cp .env.example .env.local && npm run dev   # proxies /api to :8000
 ```
+
+## In a new AWS account
+
+`template.yaml` holds everything Lyrpay runs on: the API and jobs, the ledger, the sign-in client, the site
+and CloudFront. `./deploy.sh` reads the shared values from the other stacks in whichever account it deploys to:
+the Lyr pool and its Hosted UI from `lyrtrip-cognito` (Lyrtrip repo), and the Lyrcloud pool from
+`lyrcloud-account-api` (Lyrcloud repo). So deploy those first. Then:
+
+- **Lyrtrip's API** (mobile sign-in codes): pass `LYRTRIP_API_URL=https://...` once, and the stack keeps it.
+- **Custom domain:** a new ACM certificate for lyrpay.com, then `CERTIFICATE_ARN=... ./deploy.sh`.
+- **Data and secrets** (`lyrpay-ledger`, `lyrpay/*`) are copied by the Lyrcloud repo's `scripts/migrate/`.
+  **Freeze payments during the copy:** the ledger must not change while it moves.
+- **Merchant callbacks are stored in the ledger:** each Lyr app's `webhookUrl` points at its old API. After the
+  cut-over, rerun `backend/scripts/connect_lyr_apps.sh`. It reads each app's API from its stack, and it also
+  issues new keys.
+- **Payment providers:** point the Stripe, Stripe Issuing, PayPal, Wise, Plaid and dLocal webhooks at the new
+  API, and update the copied signing secrets.
+- **Android app:** it loads https://lyrpay.com, so it needs no change, as long as the Lyr pool keeps the Hosted
+  UI domain `lyrtrip-auth` (it's in `mobile/capacitor.config.json` → `allowNavigation`). If the domain changes,
+  release a new app version first.
+- **Not needed in a new account:** `lyrpay-backend` and its two HTTP APIs (made by hand in mid-2026, unchanged
+  since June, and used only by old builds), and the `lyrpay-storage`, `lyrpay-website`, `lyrpay-website-2024`
+  and `www.lyrpay.com` buckets.
