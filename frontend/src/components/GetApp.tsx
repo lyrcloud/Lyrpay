@@ -46,7 +46,7 @@ export default function GetApp() {
                   </span>
                   <span><small>Download for</small><b>Android</b></span>
                 </a>
-                <p className="muted small" data-app-meta>Version 2.0 · 3.3 MB · Android 7.0 or newer</p>
+                <p className="muted small" data-app-meta>Version 2.1 · 3.3 MB · Android 7.0 or newer</p>
               </div>
             )}
             <ul className="dl-trust">
