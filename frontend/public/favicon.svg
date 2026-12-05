@@ -9,9 +9,12 @@
       <stop offset="0" stop-color="#fff" stop-opacity="0.18"/>
       <stop offset="1" stop-color="#fff" stop-opacity="0"/>
     </linearGradient>
+    <clipPath id="round"><circle cx="32" cy="32" r="32"/></clipPath>
   </defs>
-  <rect width="64" height="64" rx="18" fill="url(#bg)"/>
-  <path d="M4 22C16 10 40 6 60 14V0H4z" fill="url(#shine)"/>
-  <path d="M22 15v26a6 6 0 0 0 6 6h16" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M33 31l13-13M37 17.5h9.5V27" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
+  <g clip-path="url(#round)">
+    <circle cx="32" cy="32" r="32" fill="url(#bg)"/>
+    <path d="M4 22C16 10 40 6 60 14V0H4z" fill="url(#shine)"/>
+  </g>
+  <path d="M23 16v24a6 6 0 0 0 6 6h14" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33 30l12-12M36.5 17.5H45V26" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
 </svg>

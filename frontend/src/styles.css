@@ -1652,3 +1652,6 @@ p.pill { display: inline-block; margin: 0; }
   .action-card .tabs button > span[aria-hidden] { display: none; }
 }
 .request-pay { margin-bottom: 16px; }
+.nav-icon { display: inline-flex; align-items: center; }
+.wallet-icon { display: block; flex-shrink: 0; }
+.route-icon .wallet-icon { color: var(--accent); }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type Payouts, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
 import { useCopy } from './Rewards';
 import { countryName, currencyName, formatMoney } from '../lib/format';
+import { WalletIcon } from './Logo';
 
 type Props = {
   currencies: string[];
@@ -39,7 +40,7 @@ function useAction() {
   return { busy, error, run };
 }
 
-const ICON: Record<MoneyRoute['kind'], string> = { bank: '🏦', card: '💳', wallet: '👛', local: '📱', crypto: '🪙', paylater: '🗓️' };
+const ICON: Record<MoneyRoute['kind'], React.ReactNode> = { bank: '🏦', card: '💳', wallet: <WalletIcon size={20} />, local: '📱', crypto: '🪙', paylater: '🗓️' };
 const routeKey = (r: MoneyRoute) => `${r.id}|${r.currency}`;
 
 /** Ways to add or withdraw, best first: the recommendation stands out, the rest fold away after the top three */

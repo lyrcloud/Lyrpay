@@ -8,7 +8,7 @@ import Cards from './Cards';
 import Rewards from './Rewards';
 import { forgetReferral, pendingReferral } from '../lib/referral';
 import LiveMarkets, { Ticker } from './LiveMarkets';
-import Logo, { GetAppButton, SiteFooter } from './Logo';
+import Logo, { GetAppButton, SiteFooter, WalletIcon } from './Logo';
 import { AddMoney, Convert, CurrencySelect, SendMoney, Withdraw } from './MoneyActions';
 import { Activity, Connections, TrackPayment } from './Panels';
 import { QrScanner, RequestMoney, RequestPay, scanFromPath, type Scanned } from './Requests';
@@ -16,8 +16,8 @@ import Verify from './Verify';
 
 type Tab = 'wallet' | 'cards' | 'rewards' | 'business' | 'markets' | 'connect' | 'admin';
 const TABS: Tab[] = ['wallet', 'cards', 'rewards', 'business', 'markets', 'connect', 'admin'];
-const TAB_ICON: Record<Tab, string> = {
-  wallet: '👛', cards: '💳', rewards: '🎁', business: '🏢', markets: '📈', connect: '🔗', admin: '',
+const TAB_ICON: Record<Tab, React.ReactNode> = {
+  wallet: <WalletIcon />, cards: '💳', rewards: '🎁', business: '🏢', markets: '📈', connect: '🔗', admin: '',
 };
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',

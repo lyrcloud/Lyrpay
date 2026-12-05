@@ -33,6 +33,17 @@ export default function Logo({ size = 32, large = false }: { size?: number; larg
   );
 }
 
+/** The standard wallet icon (a billfold with its clasp), drawn in the text colour so it fits any button. */
+export function WalletIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg className="wallet-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" fill="none"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
+      <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
+    </svg>
+  );
+}
+
 const IN_APP = typeof navigator !== 'undefined' && /LyrpayApp/.test(navigator.userAgent);
 
 /** The Android app's download, near the top of every page (hidden inside the app itself). */
