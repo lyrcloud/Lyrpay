@@ -60,6 +60,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   const [openRequest, setOpenRequest] = useState(opened?.kind === 'request' ? opened.id : '');
   const [sendTo, setSendTo] = useState(opened?.kind === 'payee' ? opened.to : '');
   const [incoming, setIncoming] = useState(0);
+  const [requestsChanged, setRequestsChanged] = useState(0);
   useEffect(() => {
     if (!opened) return;
     try { sessionStorage.removeItem(SCAN_KEY); } catch { /* storage unavailable */ }
@@ -67,7 +68,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   }, []);
   useEffect(() => {
     api.requests().then(r => setIncoming(r.incoming.filter(x => x.status === 'open').length)).catch(() => {});
-  }, [openRequest, action]);
+  }, [openRequest, action, requestsChanged]);
   const onScanned = (found: Scanned) => {
     setScanning(false);
     setTabState('wallet');
@@ -196,6 +197,11 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
 
         {tab === 'wallet' && (
           <div className="wallet-layout">
+            {openRequest && (
+              <RequestPay id={openRequest} balances={statement.balances} onStatement={setStatement} onNotice={setNotice}
+                onChanged={() => setRequestsChanged(n => n + 1)} onClose={() => setOpenRequest('')} key={openRequest} />
+            )}
+
             <section className="card hero hero-wallet glow" data-tilt>
               <div className="hero-summary">
                 <div className="hero-head">
@@ -233,11 +239,6 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
                 {!Object.keys(statement.balances).length && <li className="muted balances-empty">Your balances in each currency will show here.</li>}
               </ul>
             </section>
-
-            {openRequest && (
-              <RequestPay id={openRequest} balances={statement.balances} onStatement={setStatement} onNotice={setNotice}
-                onClose={() => setOpenRequest('')} key={openRequest} />
-            )}
 
             <Verify onNotice={setNotice} />
 

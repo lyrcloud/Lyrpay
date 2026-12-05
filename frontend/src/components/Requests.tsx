@@ -313,8 +313,9 @@ export function RequestMoney({ currencies, home, onNotice, onOpenRequest, onScan
 }
 
 /** One request to pay, opened from a QR, a link, an email or the list */
-export function RequestPay({ id, balances, onStatement, onNotice, onClose }: {
-  id: string; balances: Record<string, string>; onStatement: (s: Statement) => void; onNotice: (t: string) => void; onClose: () => void;
+export function RequestPay({ id, balances, onStatement, onNotice, onChanged, onClose }: {
+  id: string; balances: Record<string, string>; onStatement: (s: Statement) => void; onNotice: (t: string) => void;
+  onChanged?: () => void; onClose: () => void;
 }) {
   const [request, setRequest] = useState<PayRequest | null>(null);
   const [error, setError] = useState('');
@@ -338,6 +339,7 @@ export function RequestPay({ id, balances, onStatement, onNotice, onClose }: {
         setRequest((await api.declineRequest(id)).request);
         onNotice('Request declined.');
       }
+      onChanged?.();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -361,7 +363,7 @@ export function RequestPay({ id, balances, onStatement, onNotice, onClose }: {
           <p className="request-amount">{formatMoney(request.amount, request.currency)}</p>
           {request.note && <p className="request-note">“{request.note}”</p>}
           {request.status !== 'open' && (
-            <p className={`pill pill-${request.status}`}>{STATUS_LABEL[request.status]}{request.payerName ? ` by ${request.payerName}` : ''}</p>
+            <p className={`pill pill-${request.status}`}>{STATUS_LABEL[request.status]}{request.status === 'paid' ? (request.mine ? (request.payerName ? ` by ${request.payerName}` : '') : ' by you ✓') : ''}</p>
           )}
           {request.status === 'open' && !request.mine && (
             <>
