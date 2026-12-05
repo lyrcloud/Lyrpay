@@ -11,6 +11,7 @@ import LiveMarkets, { Ticker } from './LiveMarkets';
 import Logo, { GetAppButton, SiteFooter } from './Logo';
 import { AddMoney, Convert, CurrencySelect, SendMoney, Withdraw } from './MoneyActions';
 import { Activity, Connections, TrackPayment } from './Panels';
+import { QrScanner, RequestMoney, RequestPay, scanFromPath, type Scanned } from './Requests';
 import Verify from './Verify';
 
 type Tab = 'wallet' | 'cards' | 'rewards' | 'business' | 'markets' | 'connect' | 'admin';
@@ -21,10 +22,22 @@ const TAB_ICON: Record<Tab, string> = {
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
-type Action = 'add' | 'send' | 'convert' | 'withdraw';
-const ACTIONS: Action[] = ['add', 'send', 'convert', 'withdraw'];
-const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', convert: '⇄', withdraw: '🏦' };
-const ACTION_LABEL: Record<Action, string> = { add: 'Add', send: 'Send', convert: 'Convert', withdraw: 'Withdraw' };
+type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw';
+const ACTIONS: Action[] = ['add', 'send', 'request', 'convert', 'withdraw'];
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '🏦' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw' };
+// A request or someone's code opened from a QR (lyrpay.com/r/… or /to/…), kept through sign-in by App
+export const SCAN_KEY = 'lyrpay_scan';
+const pendingScan = (): Scanned | null => {
+  const fromPath = scanFromPath();
+  if (fromPath) return fromPath;
+  try {
+    const saved = sessionStorage.getItem(SCAN_KEY);
+    return saved ? scanFromPath(saved) : null;
+  } catch {
+    return null;
+  }
+};
 
 export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) {
   const user = currentUser();
@@ -41,7 +54,31 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
     setTabState(next);
     history.replaceState(null, '', next === 'wallet' ? location.pathname : `#${next}`);
   };
-  const [action, setAction] = useState<Action>('add');
+  const [opened] = useState(pendingScan);
+  const [action, setAction] = useState<Action>(opened?.kind === 'payee' ? 'send' : 'add');
+  const [scanning, setScanning] = useState(false);
+  const [openRequest, setOpenRequest] = useState(opened?.kind === 'request' ? opened.id : '');
+  const [sendTo, setSendTo] = useState(opened?.kind === 'payee' ? opened.to : '');
+  const [incoming, setIncoming] = useState(0);
+  useEffect(() => {
+    if (!opened) return;
+    try { sessionStorage.removeItem(SCAN_KEY); } catch { /* storage unavailable */ }
+    history.replaceState(null, '', '/');
+  }, []);
+  useEffect(() => {
+    api.requests().then(r => setIncoming(r.incoming.filter(x => x.status === 'open').length)).catch(() => {});
+  }, [openRequest, action]);
+  const onScanned = (found: Scanned) => {
+    setScanning(false);
+    setTabState('wallet');
+    if (found.kind === 'request') {
+      setOpenRequest(found.id);
+      scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setSendTo(found.to);
+      openAction('send');
+    }
+  };
   const actionCard = useRef<HTMLElement>(null);
   // The balance card's quick buttons open that form and bring it into view when it is off screen (phones)
   const openAction = (next: Action) => {
@@ -176,8 +213,13 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
                     <button key={a} type="button" className={`quick-action${action === a ? ' is-active' : ''}`} aria-pressed={action === a} onClick={() => openAction(a)}>
                       <span className="quick-icon" aria-hidden="true">{ACTION_ICON[a]}</span>
                       <span>{ACTION_LABEL[a]}</span>
+                      {a === 'request' && incoming > 0 && <span className="quick-badge" aria-label={`${incoming} waiting`}>{incoming}</span>}
                     </button>
                   ))}
+                  <button type="button" className="quick-action" onClick={() => setScanning(true)}>
+                    <span className="quick-icon" aria-hidden="true">⌗</span>
+                    <span>Scan</span>
+                  </button>
                 </div>
               </div>
               <ul className="balances">
@@ -192,6 +234,11 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
               </ul>
             </section>
 
+            {openRequest && (
+              <RequestPay id={openRequest} balances={statement.balances} onStatement={setStatement} onNotice={setNotice}
+                onClose={() => setOpenRequest('')} key={openRequest} />
+            )}
+
             <Verify onNotice={setNotice} />
 
             <div className="wallet-row">
@@ -204,7 +251,11 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
                   ))}
                 </div>
                 {action === 'add' && <AddMoney {...shared} cardPayments={cardPayments} />}
-                {action === 'send' && <SendMoney {...shared} />}
+                {action === 'send' && <SendMoney {...shared} initialTo={sendTo} onScan={() => setScanning(true)} key={sendTo} />}
+                {action === 'request' && (
+                  <RequestMoney {...shared} onScan={() => setScanning(true)}
+                    onOpenRequest={id => { setOpenRequest(id); scrollTo({ top: 0, behavior: 'smooth' }); }} />
+                )}
                 {action === 'convert' && <Convert {...shared} />}
                 {action === 'withdraw' && <Withdraw {...shared} enabled={cardPayments} />}
               </section>
@@ -225,6 +276,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
         {tab === 'admin' && admin && <Admin />}
         {tab === 'connect' && <section className="card"><h2>Connections</h2><Connections /></section>}
       </main>
+      {scanning && <QrScanner onResult={onScanned} onClose={() => setScanning(false)} />}
       <SiteFooter />
     </div>
   );

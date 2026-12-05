@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, merchants, lyrbot, mail, money_routes, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
+from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, merchants, lyrbot, mail, money_routes, pay_requests, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
 from app.auth import User, current_user
 from app.money import exponent, from_minor, parse_amount, quantize
 
@@ -1062,14 +1062,27 @@ def handle_of(raw: str) -> str:
     return phone
 
 
-@app.get("/api/recipient")
-def recipient(q: str, user: User = Depends(checked_user)):
-    found = ledger.find_recipient(handle_of(q))
-    if not found:
-        raise HTTPException(status_code=409, detail="No Lyrpay account uses that email or number yet.")
+def find_payee(raw: str, user: User) -> dict:
+    """Who to pay: an email, a mobile number, or a pay code (bare, or the lyrpay.com/to/<code> link in a QR)."""
+    code = pay_requests.code_in(raw)
+    if code:
+        sub = pay_requests.code_owner(code)
+        profile = ledger.get_item(f"USER#{sub}", "PROFILE") if sub else None
+        found = {"sub": sub, "name": profile.get("name", "")} if profile else None
+        if not found:
+            raise HTTPException(status_code=409, detail="That Lyrpay code isn't in use.")
+    else:
+        found = ledger.find_recipient(handle_of(raw))
+        if not found:
+            raise HTTPException(status_code=409, detail="No Lyrpay account uses that email or number yet.")
     if found["sub"] == user.sub:
         raise ValueError("That's you.")
-    return {"name": found["name"]}
+    return found
+
+
+@app.get("/api/recipient")
+def recipient(q: str, user: User = Depends(checked_user)):
+    return {"name": find_payee(q, user)["name"]}
 
 
 class Transfer(BaseModel):
@@ -1083,17 +1096,124 @@ class Transfer(BaseModel):
 def transfer(body: Transfer, user: User = Depends(checked_user)):
     currency = currency_code(body.currency)
     amount = parse_amount(body.amount, currency)
-    found = ledger.find_recipient(handle_of(body.to))
-    if not found:
-        raise HTTPException(status_code=409, detail="No Lyrpay account uses that email or number yet.")
-    if found["sub"] == user.sub:
-        raise ValueError("That's you.")
+    found = find_payee(body.to, user)
     profile = ledger.ensure_profile(user)
     try:
         ledger.transfer(user, rewards.payer_name(profile), found, currency, amount, body.note.strip()[:140])
     except ledger.InsufficientFunds:
         raise HTTPException(status_code=409, detail=f"You don't have enough {currency}.")
     return {"sentTo": found["name"], **statement(user.sub, is_admin(user))}
+
+
+# Requests: ask someone (or anyone with the link or QR) for money; they pay it from their balance in one tap
+
+def public_request(request: dict, user: User) -> dict:
+    mine = request["from"] == user.sub
+    out = {
+        "id": request["id"], "fromName": request.get("fromName", ""), "toName": request.get("toName", ""),
+        "currency": request["currency"], "amount": money(Decimal(request["amount"]), request["currency"]),
+        "note": request.get("note", ""), "status": request["status"], "created": request["created"],
+        "mine": mine, "forAnyone": not request.get("to"), "link": f"{mail.SITE_URL}/r/{request['id']}",
+    }
+    if request["status"] == "paid" and (mine or request.get("paidBy") == user.sub):
+        out["payerName"] = request.get("payerName", "")
+        out["paidAt"] = request.get("paidAt", "")
+    return out
+
+
+def visible_request(request_id: str, user: User) -> dict:
+    """A request the person may see: their own, one asking them, or an open link anyone can pay."""
+    request = pay_requests.get(request_id)
+    allowed = request and (request["from"] == user.sub or request.get("to") == user.sub
+                           or (not request.get("to") and (request["status"] == "open" or request.get("paidBy") == user.sub)))
+    if not allowed:
+        raise HTTPException(status_code=404, detail="That request isn't there any more, or it's for someone else.")
+    return request
+
+
+class NewRequest(BaseModel):
+    amount: str
+    currency: str
+    note: str = ""
+    payer: str = ""  # who should pay (as Send takes it); empty makes a link or QR anyone can pay
+
+
+@app.post("/api/requests")
+def create_request(body: NewRequest, user: User = Depends(checked_user)):
+    currency = currency_code(body.currency)
+    amount = parse_amount(body.amount, currency)
+    payer = find_payee(body.payer, user) if body.payer.strip() else None
+    profile = ledger.ensure_profile(user)
+    request = pay_requests.create(user.sub, rewards.payer_name(profile) or profile.get("name", ""), currency, amount,
+                                  body.note.strip()[:140], payer)
+    notified = False
+    if payer:
+        payer_profile = ledger.get_item(f"USER#{payer['sub']}", "PROFILE") or {}
+        notified = mail.payment_request(payer_profile, request, f"{money(amount, currency)} {currency}")
+    return {"request": public_request(request, user), "notified": notified}
+
+
+@app.get("/api/requests")
+def list_requests(user: User = Depends(current_user)):
+    return {
+        "incoming": [public_request(r, user) for r in pay_requests.incoming(user.sub)],
+        "outgoing": [public_request(r, user) for r in pay_requests.outgoing(user.sub)],
+    }
+
+
+@app.get("/api/requests/{request_id}")
+def get_request(request_id: str, user: User = Depends(current_user)):
+    return {"request": public_request(visible_request(request_id, user), user)}
+
+
+@app.post("/api/requests/{request_id}/pay")
+def pay_request(request_id: str, user: User = Depends(checked_user)):
+    request = visible_request(request_id, user)
+    if request["from"] == user.sub:
+        raise ValueError("That's your own request. Share it with the person who should pay.")
+    if request["status"] != "open":
+        raise HTTPException(status_code=409, detail=f"This request was already {request['status']}.")
+    profile = ledger.ensure_profile(user)
+    try:
+        pay_requests.pay(request, user.sub, rewards.payer_name(profile) or profile.get("name", ""))
+    except pay_requests.NotOpen:
+        raise HTTPException(status_code=409, detail="This request was just paid or closed, so nothing was taken.")
+    except ledger.InsufficientFunds:
+        raise HTTPException(status_code=409, detail=f"You don't have enough {request['currency']}. Add money or convert some first.")
+    paid = pay_requests.get(request_id) or request
+    return {"request": public_request(paid, user), **statement(user.sub, is_admin(user))}
+
+
+@app.post("/api/requests/{request_id}/decline")
+def decline_request(request_id: str, user: User = Depends(checked_user)):
+    request = visible_request(request_id, user)
+    if request.get("to") != user.sub:
+        raise ValueError("Only the person asked can decline a request.")
+    return close_request(request, "declined", user)
+
+
+@app.post("/api/requests/{request_id}/cancel")
+def cancel_request(request_id: str, user: User = Depends(checked_user)):
+    request = visible_request(request_id, user)
+    if request["from"] != user.sub:
+        raise ValueError("Only the person who asked can cancel a request.")
+    return close_request(request, "cancelled", user)
+
+
+def close_request(request: dict, status: str, user: User) -> dict:
+    try:
+        pay_requests.close(request["id"], status)
+    except pay_requests.NotOpen:
+        raise HTTPException(status_code=409, detail="This request was already paid or closed.")
+    return {"request": public_request(pay_requests.get(request["id"]) or request, user)}
+
+
+@app.get("/api/paycode")
+def my_pay_code(user: User = Depends(current_user)):
+    """The person's own "pay me" code and link, for their QR."""
+    profile = ledger.ensure_profile(user)
+    code = pay_requests.pay_code(user.sub, profile)
+    return {"code": code, "link": f"{mail.SITE_URL}/to/{code}", "name": rewards.payer_name(profile) or profile.get("name", "")}
 
 
 @app.get("/api/currencies")

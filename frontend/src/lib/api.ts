@@ -16,6 +16,13 @@ export type BankDetails = {
   currency: string; currencies: string[]; reference: string; test: boolean;
   options: { type: string; title: string; rows: { label: string; value: string; type: string }[] }[];
 };
+/** A request for money: from one person to another, or to anyone with its link or QR (backend pay_requests.py) */
+export type PayRequest = {
+  id: string; fromName: string; toName: string; currency: string; amount: string; note: string;
+  status: 'open' | 'paid' | 'declined' | 'cancelled'; created: string; mine: boolean; forAnyone: boolean; link: string;
+  payerName?: string; paidAt?: string;
+};
+export type PayCode = { code: string; link: string; name: string };
 export type Profile = { name: string; email: string; phone: string; currency: string; country: string };
 
 export type Transaction = {
@@ -294,6 +301,14 @@ export const api = {
   recipient: (q: string) => request<{ name: string }>(`/recipient?${new URLSearchParams({ q })}`),
   transfer: (to: string, amount: string, currency: string, note: string) =>
     post<{ sentTo: string } & Statement>('/transfer', { to, amount, currency, note }),
+  createRequest: (amount: string, currency: string, note: string, payer: string) =>
+    post<{ request: PayRequest; notified: boolean }>('/requests', { amount, currency, note, payer }),
+  requests: () => request<{ incoming: PayRequest[]; outgoing: PayRequest[] }>('/requests'),
+  payRequestInfo: (id: string) => request<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}`),
+  payRequest: (id: string) => post<{ request: PayRequest } & Statement>(`/requests/${encodeURIComponent(id)}/pay`, {}),
+  declineRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/decline`, {}),
+  cancelRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/cancel`, {}),
+  payCode: () => request<PayCode>('/paycode'),
   payouts: () => request<Payouts>('/payouts'),
   onboardPayouts: () => post<{ url: string }>('/payouts/onboard', {}),
   adminDuplicates: () => request<{ groups: DuplicateGroup[] }>('/admin/duplicates'),

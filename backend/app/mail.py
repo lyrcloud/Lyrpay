@@ -216,6 +216,27 @@ def gift_card(card: dict, amount_text: str) -> bool:
         return False
 
 
+def payment_request(profile: dict, request: dict, amount_text: str) -> bool:
+    """Tell someone a Lyrpay user asked them for money; False if it couldn't go (the request still shows in the app)."""
+    to = mailable(profile.get("email"))
+    if not to or ledger.opted_out(to):
+        return False
+    sender = request.get("fromName") or "Someone"
+    paragraphs = [f"Hi {first_name(profile.get('name'))}, {sender} asked you for {amount_text} on Lyrpay."]
+    if request.get("note"):
+        paragraphs.append(f"What it's for:\n{request['note']}")
+    paragraphs.append("Open the request to pay it from your balance in one tap, or decline it.")
+    text, html = render(
+        f"{sender} requested {amount_text}", paragraphs, button=("Open the request", f"{SITE_URL}/r/{request['id']}"),
+        footer=_footer(f"You're getting this because {sender} sent you a payment request on Lyrpay.", to))
+    try:
+        send(to, f"{sender} requested {amount_text} on Lyrpay", text, html, unsubscribe_url(to))
+        return True
+    except Exception:
+        logger.exception("Request email to %s failed", to)
+        return False
+
+
 def business_decision(profile: dict, business: dict) -> bool:
     to = mailable(profile.get("email"))
     if not to:

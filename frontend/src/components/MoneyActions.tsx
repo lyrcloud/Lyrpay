@@ -265,9 +265,9 @@ function BankTransfer({ currency, amount, wanted, onBack, onStatement, onNotice 
   );
 }
 
-export function SendMoney({ balances, onStatement, onNotice }: Props) {
+export function SendMoney({ balances, onStatement, onNotice, initialTo = '', onScan }: Props & { initialTo?: string; onScan?: () => void }) {
   const held = Object.keys(balances);
-  const [to, setTo] = useState('');
+  const [to, setTo] = useState(initialTo);
   const [found, setFound] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(held[0] ?? 'USD');
@@ -279,6 +279,14 @@ export function SendMoney({ balances, onStatement, onNotice }: Props) {
   }, [held.join()]);
 
   const lookup = run(async () => setFound((await api.recipient(to)).name || to));
+  // Scanned someone's QR: look them up straight away
+  const [lookupError, setLookupError] = useState('');
+  useEffect(() => {
+    if (!initialTo) return;
+    setTo(initialTo);
+    setLookupError('');
+    api.recipient(initialTo).then(r => setFound(r.name || initialTo)).catch(err => setLookupError(err.message));
+  }, [initialTo]);
 
   const send = run(async () => {
     const result = await api.transfer(to, amount, currency, note);
@@ -297,8 +305,9 @@ export function SendMoney({ balances, onStatement, onNotice }: Props) {
       <label>Email or mobile number
         <input required value={to} onChange={e => setTo(e.target.value)} placeholder="name@example.com or +44 7700 900123" />
       </label>
-      {error && <p className="error" role="alert">{error}</p>}
+      {(error || lookupError) && <p className="error" role="alert">{error || lookupError}</p>}
       <button className="button primary" disabled={busy}>{busy ? 'Looking up…' : 'Continue'}</button>
+      {onScan && <button type="button" className="button scan-button" onClick={onScan}>📷 Scan a QR code</button>}
     </form>
   ) : (
     <form className="form" onSubmit={send}>

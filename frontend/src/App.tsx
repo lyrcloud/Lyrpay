@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import AuthPage from './components/AuthPage';
 import GetApp from './components/GetApp';
-import Dashboard from './components/Dashboard';
+import Dashboard, { SCAN_KEY } from './components/Dashboard';
 import PayPage from './components/PayPage';
 import TrackPage from './components/TrackPage';
 import { api, type CheckoutSummary } from './lib/api';
@@ -26,6 +26,14 @@ try {
   if (trackFromPath) sessionStorage.setItem(TRACK_KEY, trackFromPath);
 } catch {
   // storage unavailable: the link still works when already signed in
+}
+// A payment request or someone's pay code from a QR (lyrpay.com/r/req_… or /to/<code>), kept the same way; Dashboard opens it
+if (/^\/(r\/req_[0-9a-f]{20}|to\/[2-9a-hjkmnp-z]{8})\/?$/.test(location.pathname)) {
+  try {
+    sessionStorage.setItem(SCAN_KEY, location.pathname);
+  } catch {
+    // storage unavailable: the link still works when already signed in
+  }
 }
 const pendingTrack = () => {
   try {
