@@ -127,7 +127,9 @@ def events_secret(events_url: str) -> bytes | None:
                              if s.get("url") == events_url), None)
         if not subscription:
             return None
-        _secrets["events"] = _whsec(_request("GET", f"/v1/event_subscriptions/{subscription['token']}/secret")["key"])
+        found = _request("GET", f"/v1/event_subscriptions/{subscription['token']}/secret")
+        # The API answers {"secret": ...}; older docs show {"key": ...}
+        _secrets["events"] = _whsec(found.get("secret") or found["key"])
     return _secrets["events"]
 
 
