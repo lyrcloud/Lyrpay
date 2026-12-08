@@ -53,7 +53,7 @@ LOCAL = {
 ACCEPTS = {"alipay": {"CNY", "USD"}, "wechat_pay": {"CNY", "USD"}}
 # The most one payment can be, in the currency the method charges
 MAXIMUM = {"upi": Decimal("100000")}  # INR
-CARD = "cards (Visa, Mastercard and more)"
+CARD = "cards (Visa, Mastercard, UnionPay and more)"
 # Wallets Checkout offers on top of cards, each only once it's switched on in the Stripe Dashboard
 WALLETS = {"apple_pay": "Apple Pay", "google_pay": "Google Pay", "link": "Link"}
 CARDS = [CARD, *WALLETS.values()]  # what's claimed when Stripe won't say what's switched on

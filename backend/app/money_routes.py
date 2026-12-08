@@ -149,7 +149,7 @@ def add_routes(*, country: str, home: str, wanted: str, receivable: set[str], st
     if card_on:
         wallets = [w for w in stripe_ways.get("cards", [])[1:]]
         routes.append(Route("card", "Debit or credit card", "card", "Stripe", "instant", "card", card_currency,
-                            detail="Visa, Mastercard and more" + (f", or {', '.join(wallets)}" if wallets else "") + "."))
+                            detail="Visa, Mastercard, UnionPay and more" + (f", or {', '.join(wallets)}" if wallets else "") + "."))
     if paypal:
         routes.append(Route("paypal", "PayPal", "wallet", "PayPal", "instant", "card", paypal_currency,
                             detail="Pay from your PayPal balance, bank or card."))
