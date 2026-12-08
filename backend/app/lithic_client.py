@@ -46,7 +46,9 @@ def keys() -> dict | None:
             found = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=SECRET_ID)["SecretString"])
         except Exception:
             found = None
-    if not found or len(str(found.get("api_key", ""))) < 8 or found.get("env") not in HOSTS:
+    key = str((found or {}).get("api_key", ""))
+    # A placeholder left in the secret ("PASTE_KEY") counts as no key, so cards don't switch to a Lithic that refuses
+    if not found or len(key) < 8 or any(w in key.upper() for w in ("PASTE", "_HERE", "YOUR_")) or found.get("env") not in HOSTS:
         found = None
     _keys = (time.monotonic(), found)
     return found
