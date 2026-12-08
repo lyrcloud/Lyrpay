@@ -7,6 +7,7 @@ and are shown only once the Dashboard has them switched on.
 """
 import logging
 import time
+from decimal import Decimal
 
 from . import stripe_client
 
@@ -44,9 +45,14 @@ LOCAL = {
     "pay_by_bank": ("Pay by Bank", {"GB", "IE", "FI"}, None),  # GBP or EUR
     "upi": ("UPI", {"IN"}, "INR"),
     "pix": ("Pix", {"BR"}, "BRL"),
-    "alipay": ("Alipay", {"CN", "HK"}, None),
-    "wechat_pay": ("WeChat Pay", {"CN", "HK"}, None),
+    # Stripe offers Alipay and WeChat Pay to customers in mainland China only
+    "alipay": ("Alipay", {"CN"}, None),
+    "wechat_pay": ("WeChat Pay", {"CN"}, None),
 }
+# Methods that take a few currencies on a US Stripe account: the wallet's own when it's one of them, else US dollars
+ACCEPTS = {"alipay": {"CNY", "USD"}, "wechat_pay": {"CNY", "USD"}}
+# The most one payment can be, in the currency the method charges
+MAXIMUM = {"upi": Decimal("100000")}  # INR
 CARD = "cards (Visa, Mastercard and more)"
 # Wallets Checkout offers on top of cards, each only once it's switched on in the Stripe Dashboard
 WALLETS = {"apple_pay": "Apple Pay", "google_pay": "Google Pay", "link": "Link"}
@@ -84,14 +90,24 @@ def enabled() -> set | None:
     return _enabled
 
 
-def for_country(country: str) -> dict:
-    """What someone in `country` (ISO code, may be empty) can pay a top-up with: cards always, plus local methods."""
+def charged_in(kind: str, wanted: str) -> str:
+    """The currency a top-up paid with `kind` is charged in, for a wallet in `wanted`. "" when the method takes the
+    payer's own currency and Checkout decides (pay later, Przelewy24, Pay by Bank)."""
+    if kind in ACCEPTS:
+        return wanted if wanted in ACCEPTS[kind] else "USD"
+    return (LOCAL[kind][2] or "") if kind in LOCAL else ""
+
+
+def for_country(country: str, wanted: str = "") -> dict:
+    """What someone in `country` (ISO code, may be empty) can pay a top-up with: cards always, plus local methods.
+    wanted: the wallet currency being topped up, for the currency each method charges in."""
     country = (country or "").upper()
+    wanted = (wanted or "").upper()
     known = enabled()
     on = known or set()
     local = [
-        {"type": kind, "label": label, "currency": currency or ""}
-        for kind, (label, countries, currency) in LOCAL.items()
+        {"type": kind, "label": label, "currency": charged_in(kind, wanted)}
+        for kind, (label, countries, _) in LOCAL.items()
         if kind in on and (countries is EVERYWHERE or country in countries)
     ]
     # Local methods for this country first, the ones open to everyone after

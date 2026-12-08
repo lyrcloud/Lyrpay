@@ -102,6 +102,11 @@ function checkoutMethod(route: MoneyRoute): TopUpMethod {
   return route.id === 'paypal' ? 'paypal' : route.id === 'dlocal' ? 'dlocal' : 'stripe';
 }
 
+/** The Stripe local method a route stands for (stripe_local:wechat_pay → wechat_pay), '' for cards and the rest */
+function localMethod(route: MoneyRoute) {
+  return route.id.startsWith('stripe_local:') ? route.id.slice('stripe_local:'.length) : '';
+}
+
 function continueText(route: MoneyRoute | null, busy: boolean) {
   if (!route) return 'Continue';
   if (route.id === 'wise_bank') return 'Show bank details';
@@ -139,7 +144,7 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
       setBank(true);
       return;
     }
-    const { url } = await api.topup(amount, currency, bonus?.ok ? promo : '', checkoutMethod(route));
+    const { url } = await api.topup(amount, currency, bonus?.ok ? promo : '', checkoutMethod(route), localMethod(route));
     location.href = url;
   });
 

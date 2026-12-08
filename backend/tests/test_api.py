@@ -942,6 +942,50 @@ def test_topup_methods_follow_country_and_dashboard(as_user, monkeypatch):
     assert alice.get("/api/topup/methods").json()["country"] == ""
 
 
+def test_local_method_opens_checkout_on_it_in_a_currency_it_takes(as_user, monkeypatch):
+    from app import topup_methods
+
+    monkeypatch.setattr(topup_methods, "_enabled_read", 0.0)
+    monkeypatch.setattr(stripe_client, "payment_method_configurations",
+                        lambda: pm_config(upi="on", alipay="on", wechat_pay="on"))
+    monkeypatch.setattr(rates, "usd_rates", lambda: {"updated": "today", "rates": {"USD": 1, "EUR": 0.9, "INR": 80, "CNY": 7}})
+    made = []
+    monkeypatch.setattr(stripe_client, "create_checkout",
+                        lambda **kw: made.append(kw) or {"id": "cs_local", "url": "https://checkout.stripe.com/x"})
+    client = as_user(ALICE)
+
+    def topup(amount, currency, pay_with):
+        made.clear()
+        response = client.post("/api/topup", json={"amount": amount, "currency": currency, "payWith": pay_with})
+        return made[0] if made else response.json()["detail"]
+
+    # WeChat Pay in yuan as it is; Alipay can't take euros, so it's charged in US dollars and the wallet still gets euros
+    wechat = topup("70", "CNY", "wechat_pay")
+    assert (wechat["pay_with"], wechat["currency"], wechat["amount"], wechat.get("credit")) == ("wechat_pay", "CNY", 70, None)
+    alipay = topup("9", "EUR", "alipay")
+    assert (alipay["pay_with"], alipay["currency"], alipay["amount"], alipay["credit"]) == ("alipay", "USD", 10, ("EUR", 9))
+    # UPI takes rupees only, at most ₹100,000 a payment
+    upi = topup("10", "USD", "upi")
+    assert (upi["pay_with"], upi["currency"], upi["amount"], upi["credit"]) == ("upi", "INR", 800, ("USD", 10))
+    assert "at most" in topup("2000", "USD", "upi")
+    # Switched off in the Dashboard: refused, not a card-only page
+    assert "isn't switched on" in topup("10", "EUR", "sepa_debit")
+    # Cards: Checkout picks from everything switched on, as before
+    assert "pay_with" not in topup("10", "USD", "")
+    # Alipay and WeChat Pay are for customers in mainland China
+    assert [m["type"] for m in topup_methods.for_country("HK", "HKD")["local"]] == []
+    assert topup_methods.for_country("CN", "HKD")["local"][0] == {"type": "alipay", "label": "Alipay", "currency": "USD"}
+
+
+def test_wechat_pay_checkout_shows_its_qr_code(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(stripe_client, "_request", lambda method, path, data=None, **_: sent.update(data) or {})
+    stripe_client.create_checkout(user_sub="alice", email="", amount=Decimal("70"), currency="CNY",
+                                  origin="https://lyrpay.com", pay_with="wechat_pay")
+    assert sent["payment_method_types[0]"] == "wechat_pay"
+    assert sent["payment_method_options[wechat_pay][client]"] == "web"
+
+
 def test_topup_methods_read_the_accounts_own_settings_not_an_apps(monkeypatch):
     from app import topup_methods
 

@@ -463,6 +463,7 @@ class TopUp(BaseModel):
     currency: str
     coupon: str = ""
     method: str = "stripe"  # or "paypal", or "dlocal" (local ways to pay in Latin America, Africa and Asia)
+    payWith: str = ""  # with Stripe: the local method chosen (a stripe_local:<type> route), e.g. alipay, wechat_pay, upi
 
 
 @app.post("/api/topup")
@@ -484,9 +485,36 @@ def topup(body: TopUp, request: Request, user: User = Depends(checked_user)):
         if not dlocal_topups(user.email):
             raise ValueError("Local payments aren't switched on yet. Pay by card instead.")
         return start_dlocal(user, amount, currency, site_origin(request), coupon)
-    session = start_checkout(user, amount, currency, site_origin(request), coupon)
+    pay_with = local_method(body.payWith, currency, amount)
+    session = start_checkout(user, amount, currency, site_origin(request), coupon, pay_with=pay_with)
     # The mobile app confirms the session itself: Checkout returns to the website, where it may not be signed in
     return {"url": session["url"], "sessionId": session["id"]}
+
+
+def local_method(kind: str, currency: str, amount: Decimal) -> str:
+    """The local method to open Checkout with, when the person chose one and its currency is known; "" lets Checkout
+    pick from everything switched on. Checked against the Dashboard, and against the method's limit."""
+    kind = kind.strip()
+    if kind not in topup_methods.LOCAL:
+        return ""
+    label = topup_methods.LOCAL[kind][0]
+    known = topup_methods.enabled()
+    if known is not None and kind not in known:
+        raise ValueError(f"{label} isn't switched on right now. Choose another way to pay.")
+    charge = topup_methods.charged_in(kind, currency)
+    if not charge:
+        return ""
+    most = topup_methods.MAXIMUM.get(kind)
+    if most is not None and converted_charge(amount, currency, charge) > most:
+        raise ValueError(f"{label} takes at most {money_text(most, charge)} at a time.")
+    return kind
+
+
+def converted_charge(amount: Decimal, currency: str, charge: str) -> Decimal:
+    """What a top-up in `currency` costs in `charge`, at the mid-market rate, rounded up to its smallest unit."""
+    if charge == currency:
+        return amount
+    return (amount * rates.rate(currency, charge)).quantize(Decimal(1).scaleb(-exponent(charge)), rounding=ROUND_UP)
 
 
 def usd_charge(amount: Decimal, currency: str) -> Decimal:
@@ -494,10 +522,18 @@ def usd_charge(amount: Decimal, currency: str) -> Decimal:
     return (amount * rates.rate(currency, "USD")).quantize(Decimal("0.01"), rounding=ROUND_UP)
 
 
-def start_checkout(user: User, amount: Decimal, currency: str, origin: str, coupon: str, return_path: str = "/") -> dict:
+def start_checkout(user: User, amount: Decimal, currency: str, origin: str, coupon: str, return_path: str = "/",
+                   pay_with: str = "") -> dict:
     """A Stripe Checkout session for a top-up. In a currency Stripe can't charge, the person pays the US dollar
-    equivalent and the wallet still gets the amount in their currency."""
+    equivalent and the wallet still gets the amount in their currency. pay_with: a local method from local_method(),
+    charged in a currency it takes (UPI in rupees, Alipay and WeChat Pay in yuan or US dollars) at the mid-market rate."""
     common = {"user_sub": user.sub, "email": user.email, "origin": origin, "coupon": coupon, "return_path": return_path}
+    if pay_with:
+        charge = topup_methods.charged_in(pay_with, currency)
+        if charge == currency:
+            return stripe_call(stripe_client.create_checkout, amount=amount, currency=currency, pay_with=pay_with, **common)
+        return stripe_call(stripe_client.create_checkout, amount=converted_charge(amount, currency, charge), currency=charge,
+                           credit=(currency, amount), pay_with=pay_with, **common)
     if stripe_client.chargeable(currency):
         try:
             return stripe_client.create_checkout(amount=amount, currency=currency, **common)
@@ -770,8 +806,8 @@ def coupon_check(code: str, amount: str, currency: str, user: User = Depends(che
 def topup_methods_for_me(currency: str = "", user: User = Depends(checked_user)):
     """Ways to pay a top-up from the person's country: cards everywhere, plus the local methods Stripe has switched on.
     chargedIn is USD when Stripe can't charge in the chosen currency."""
-    ways = topup_methods.for_country(ledger.ensure_profile(user).get("country", ""))
     code = currency.upper()
+    ways = topup_methods.for_country(ledger.ensure_profile(user).get("country", ""), code)
     paypal = paypal_topups(user.email)
     dlocal = dlocal_topups(user.email) and (ways["country"] in dlocal_client.COUNTRIES or user.email in ADMIN_EMAILS)
     return {
@@ -835,7 +871,7 @@ def money_routes_for_me(direction: str = "add", currency: str = "", amount: str 
         routes = money_routes.add_routes(
             country=country, home=home, wanted=wanted,
             receivable=wise_client.receive_currencies() if bank_topups(user.email) else set(),
-            stripe_ways=topup_methods.for_country(country), paypal=paypal_topups(user.email),
+            stripe_ways=topup_methods.for_country(country, wanted), paypal=paypal_topups(user.email),
             paypal_currency=wanted if wanted in paypal_client.CURRENCIES else "USD", dlocal=dlocal,
             card_on=bool(stripe_client.secret_key()), card_currency=wanted if stripe_client.chargeable(wanted) else "USD",
         )

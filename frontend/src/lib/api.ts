@@ -251,8 +251,9 @@ export const api = {
   bankDetails: (currency = '') => request<BankDetails>(`/topup/bank?${new URLSearchParams({ currency })}`),
   checkBankTransfer: () => post<{ found: number } & Statement>('/topup/bank/check', {}),
   topupMethods: (currency: string) => request<TopUpMethods>(`/topup/methods?${new URLSearchParams({ currency })}`),
-  topup: (amount: string, currency: string, coupon = '', method: TopUpMethod = 'stripe') =>
-    post<{ url: string }>('/topup', { amount, currency, coupon, method }),
+  // payWith: the Stripe local method chosen (alipay, wechat_pay, upi, …), so Checkout opens straight on it
+  topup: (amount: string, currency: string, coupon = '', method: TopUpMethod = 'stripe', payWith = '') =>
+    post<{ url: string }>('/topup', { amount, currency, coupon, method, payWith }),
   confirmTopup: (sessionId: string) =>
     post<{ credited: boolean; pending?: boolean; provider?: string; amount: string; currency: string; bonus: string; couponNote: string } & Statement>('/topup/confirm', { sessionId }),
   checkCoupon: (code: string, amount: string, currency: string) =>

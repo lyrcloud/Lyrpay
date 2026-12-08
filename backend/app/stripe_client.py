@@ -82,12 +82,12 @@ def chargeable(currency: str) -> bool:
 
 
 def create_checkout(*, user_sub: str, email: str, amount: Decimal, currency: str, origin: str, coupon: str = "",
-                    credit: tuple[str, Decimal] | None = None, return_path: str = "/") -> dict:
+                    credit: tuple[str, Decimal] | None = None, return_path: str = "/", pay_with: str = "") -> dict:
     """credit: the currency and amount to put in the wallet, when the payment is in another currency (a currency
-    Stripe can't charge, paid in US dollars)."""
-    # No payment_method_types: Checkout offers every method switched on in the
-    # Stripe dashboard that fits the currency and the payer's country
-    # (cards, wallets, bank debits and local methods).
+    Stripe can't charge paid in US dollars, or one a local method can't take).
+    pay_with: the one payment method type to offer, when the person chose a local method (Alipay, WeChat Pay, UPI).
+    Without it Checkout offers every method switched on in the Stripe dashboard that fits the currency and the
+    payer's location, and hides local methods from anyone it doesn't place in their country."""
     data = {
         "mode": "payment",
         "client_reference_id": user_sub,
@@ -103,6 +103,11 @@ def create_checkout(*, user_sub: str, email: str, amount: Decimal, currency: str
     }
     if email:
         data["customer_email"] = email
+    if pay_with:
+        data["payment_method_types[0]"] = pay_with
+        if pay_with == "wechat_pay":
+            # Checkout shows a QR code to scan with the WeChat app
+            data["payment_method_options[wechat_pay][client]"] = "web"
     if coupon:
         # Read back when the payment is confirmed, to add the promo code's bonus
         data["metadata[coupon]"] = coupon
