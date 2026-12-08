@@ -61,7 +61,29 @@ function CardFace({ card, frozen, demo, slots }: {
   );
 }
 
-function MyCard({ card: initial, publishableKey, balance }: { card: Card; publishableKey: string; balance: string }) {
+/** Lithic's frames show the card's number, expiry and CVV in place, so they never reach Lyrpay. The SDK loads only when
+ * a Lithic card's details are opened. */
+async function mountLithic(cardId: string, env: CardsInfo['lithicEnv'],
+  slots: { number: HTMLElement; expiry: HTMLElement; cvc: HTMLElement }): Promise<{ destroy(): void }> {
+  const { default: LithicEmbed, Environment } = await import('lithic-embed');
+  const { session } = await api.cardEmbed(cardId);
+  const embed = new LithicEmbed(env === 'SANDBOX' ? Environment.SANDBOX : Environment.PRODUCTION).card(session);
+  slots.expiry.innerHTML = '';
+  const month = slots.expiry.appendChild(document.createElement('span'));
+  slots.expiry.appendChild(document.createTextNode('/'));
+  const year = slots.expiry.appendChild(document.createElement('span'));
+  const style = { color: '#ffffff', 'font-size': '17px', 'font-family': 'ui-monospace, Menlo, monospace', 'letter-spacing': '0.08em' };
+  await embed.mount({
+    pan: { element: slots.number, styles: style }, cvv: { element: slots.cvc, styles: style },
+    expMonth: { element: month, styles: style }, expYear: { element: year, styles: style },
+  });
+  await embed.toggleMasking();
+  return { destroy: () => { void embed.unmount(); } };
+}
+
+function MyCard({ card: initial, publishableKey, balance, lithicEnv }: {
+  card: Card; publishableKey: string; balance: string; lithicEnv?: CardsInfo['lithicEnv'];
+}) {
   const [card, setCard] = useState(initial);
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,6 +104,14 @@ function MyCard({ card: initial, publishableKey, balance }: { card: Card; publis
     let cancelled = false;
     (async () => {
       try {
+        if (card.provider === 'lithic') {
+          if (!number.current || !expiry.current || !cvc.current) return;
+          const shownCard = await mountLithic(card.cardId, lithicEnv, { number: number.current, expiry: expiry.current, cvc: cvc.current });
+          if (cancelled) return shownCard.destroy();
+          mounted.current.push(shownCard);
+          setTimeout(() => !cancelled && hide(), 60_000);
+          return;
+        }
         const stripe = (await loadStripe())(publishableKey);
         const { nonce, error: nonceError } = await stripe.createEphemeralKeyNonce({ issuingCard: card.cardId });
         if (!nonce) throw new Error(nonceError?.message || 'Could not open the card details.');
@@ -140,7 +170,7 @@ function MyCard({ card: initial, publishableKey, balance }: { card: Card; publis
         {error && <p className="error">{error}</p>}
         <p className="hint">
           {frozen ? 'Frozen: every payment is declined until you unfreeze it.' : 'Payments are approved only when your balance covers them, and show up in your activity right away.'}
-          {' '}Paying in another currency? Stripe converts it at the network rate.
+          {' '}Paying in another currency? It's converted at the network rate.
         </p>
       </div>
     </div>
@@ -218,7 +248,8 @@ export default function Cards({ balances }: { balances: Record<string, string> }
     return (
       <section className="card">
         <h2>Your Lyrpay card</h2>
-        <MyCard card={card} publishableKey={info.publishableKey} balance={balances[card.currency] ?? '0'} />
+        {info.test && <p className="hint"><span className="badge soon">Test mode</span> Lithic sandbox: this card can't be used in real shops. Only admins see it.</p>}
+        <MyCard card={card} publishableKey={info.publishableKey} balance={balances[card.currency] ?? '0'} lithicEnv={info.lithicEnv} />
       </section>
     );
   }

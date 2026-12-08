@@ -46,11 +46,14 @@ export type Transaction = {
 export type Card = {
   cardId: string; last4: string; brand: string; expMonth: number; expYear: number; currency: string;
   status: 'active' | 'inactive' | 'canceled'; created: string; name: string;
+  /** Who issued it: Stripe shows details with Stripe.js, Lithic with its embed SDK */
+  provider?: 'stripe' | 'lithic';
 };
 
 export type CardsInfo = {
   live: boolean; country: string; currency: string; eligible: boolean; cards: Card[]; waitlisted: boolean;
   publishableKey: string; termsUrl: string;
+  provider?: 'stripe' | 'lithic'; lithicEnv?: '' | 'SANDBOX' | 'PRODUCTION'; test?: boolean;
 };
 
 export type Business = {
@@ -282,6 +285,7 @@ export const api = {
   newCard: (fields: Record<string, string | boolean>) => post<{ card: Card }>('/cards', fields),
   freezeCard: (id: string, frozen: boolean) => post<{ card: Card }>(`/cards/${encodeURIComponent(id)}/freeze`, { frozen }),
   revealCard: (id: string, nonce: string) => post<{ secret: string; version: string }>(`/cards/${encodeURIComponent(id)}/reveal`, { nonce }),
+  cardEmbed: (id: string) => post<{ session: string }>(`/cards/${encodeURIComponent(id)}/embed`, {}),
   adminCoupons: () => request<{ coupons: Coupon[] }>('/admin/coupons'),
   createCoupon: (coupon: Partial<Coupon>) => post<{ coupon: Coupon }>('/admin/coupons', coupon),
   toggleCoupon: (code: string, active: boolean) =>

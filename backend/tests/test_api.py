@@ -683,6 +683,100 @@ def test_cards_only_for_their_owner_and_once(issuing, as_user, monkeypatch):
     assert bob.post("/api/cards/ic_1/freeze", json={"frozen": True}).status_code == 400
 
 
+LITHIC_SECRET = b"lithic-test-secret"
+
+
+@pytest.fixture
+def lithic(monkeypatch, as_user):
+    """Lithic's sandbox as the card provider, Alice an admin with $50, holding card lc_1."""
+    from app import lithic_client
+    monkeypatch.setattr(lithic_client, "keys", lambda: {"api_key": "test-key-123", "env": "sandbox"})
+    monkeypatch.setattr(lithic_client, "asa_secret", lambda: LITHIC_SECRET)
+    monkeypatch.setattr(lithic_client, "events_secret", lambda url: LITHIC_SECRET)
+    monkeypatch.setattr(lithic_client, "create_card", lambda sub, name: {
+        "token": "lc_1", "last_four": "9516", "exp_month": "12", "exp_year": "2031", "state": "OPEN", "cardholder_currency": "USD"})
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {ALICE.email})
+    alice = as_user(ALICE)
+    alice.get("/api/me")
+    alice.patch("/api/me", json={"country": "US"})
+    top_up(alice, monkeypatch, "alice", "cs_lithic", amount_total=5000)
+    application = {"firstName": "Alice", "lastName": "Smith", "dob": "1990-04-01", "line1": "1 Main St", "city": "Austin",
+                   "state": "TX", "postalCode": "78701", "acceptTerms": True}
+    card = alice.post("/api/cards", json=application).json()["card"]
+    assert (card["last4"], card["status"], card["provider"]) == ("9516", "active", "lithic")
+    return alice
+
+
+def lithic_send(client, path, body, secret=LITHIC_SECRET):
+    import base64
+    payload = json.dumps(body).encode()
+    event_id, stamp = "msg_1", str(int(time.time()))
+    signature = base64.b64encode(hmac.new(secret, f"{event_id}.{stamp}.".encode() + payload, hashlib.sha256).digest()).decode()
+    return client.post(path, content=payload, headers={"webhook-id": event_id, "webhook-timestamp": stamp,
+                                                       "webhook-signature": f"v1,{signature}"})
+
+
+def asa(token, cents, card="lc_1", status="AUTHORIZATION"):
+    return {"token": token, "status": status, "card": {"token": card, "last_four": "9516"},
+            "amounts": {"cardholder": {"amount": cents, "currency": "USD"}}, "merchant": {"descriptor": "COFFEE CO"}}
+
+
+def lithic_txn(token, status, events):
+    return {"event_type": "card_transaction.updated", "payload": {
+        "token": token, "card_token": "lc_1", "status": status, "merchant": {"descriptor": "COFFEE CO"},
+        "events": [{"token": f"{token}-{i}", "type": kind, "result": "APPROVED", "effective_polarity": polarity,
+                    "amounts": {"cardholder": {"amount": cents, "currency": "USD"}}}
+                   for i, (kind, cents, polarity) in enumerate(events)]}}
+
+
+def test_lithic_card_payment_is_approved_from_the_balance_then_settled(lithic):
+    assert lithic_send(lithic, "/api/lithic/asa", asa("t1", 2000)).json() == {"result": "APPROVED"}
+    assert balance(lithic) == "30.00"
+    assert lithic_send(lithic, "/api/lithic/asa", asa("t1", 2000)).json() == {"result": "APPROVED"}  # retried: held once
+    assert balance(lithic) == "30.00"
+    # Over what's left: declined, nothing held
+    assert lithic_send(lithic, "/api/lithic/asa", asa("t2", 3001)).json() == {"result": "INSUFFICIENT_FUNDS"}
+    assert balance(lithic) == "30.00"
+    # The merchant takes $18 of the $20 held; once settled, the other $2 comes back. Sent twice: applied once
+    settled = lithic_txn("t1", "SETTLED", [("AUTHORIZATION", 2000, "DEBIT"), ("CLEARING", 1800, "DEBIT")])
+    assert lithic_send(lithic, "/api/lithic/events", settled).status_code == 200
+    lithic_send(lithic, "/api/lithic/events", settled)
+    assert balance(lithic) == "32.00"
+    line = next(t for t in lithic.get("/api/me").json()["transactions"] if t.get("reference") == "t1" or t["kind"] == "card")
+    assert line["status"] == "paid"
+    # A refund later credits the balance, once
+    refund = lithic_txn("t3", "SETTLED", [("RETURN", 500, "CREDIT")])
+    lithic_send(lithic, "/api/lithic/events", refund)
+    lithic_send(lithic, "/api/lithic/events", refund)
+    assert balance(lithic) == "37.00"
+    # A voided authorization gives the whole hold back
+    lithic_send(lithic, "/api/lithic/asa", asa("t4", 1000))
+    assert balance(lithic) == "27.00"
+    lithic_send(lithic, "/api/lithic/events", lithic_txn("t4", "VOIDED", [("AUTHORIZATION", 1000, "DEBIT"), ("AUTHORIZATION_REVERSAL", 1000, "CREDIT")]))
+    assert balance(lithic) == "37.00"
+
+
+def test_lithic_requests_need_a_valid_signature_and_a_lyrpay_card(lithic):
+    assert lithic_send(lithic, "/api/lithic/asa", asa("t9", 100), secret=b"wrong").status_code == 400
+    assert lithic_send(lithic, "/api/lithic/asa", asa("t9", 100, card="someone-else")).json() == {"result": "SUSPECTED_FRAUD"}
+    assert balance(lithic) == "50.00"
+
+
+def test_lithic_sandbox_cards_are_for_admins_only(lithic, as_user, monkeypatch):
+    from app import lithic_client
+    monkeypatch.setattr(lithic_client, "set_state", lambda token, state: {"state": state})
+    monkeypatch.setattr(lithic_client, "embed_session", lambda token, origin: "sess_1")
+    assert lithic.post("/api/cards/lc_1/freeze", json={"frozen": True}).json()["card"]["status"] == "inactive"
+    assert lithic.post("/api/cards/lc_1/embed").json() == {"session": "sess_1"}
+    info = lithic.get("/api/cards").json()
+    assert (info["live"], info["provider"], info["lithicEnv"], info["test"]) == (True, "lithic", "SANDBOX", True)
+    # Not an admin: no sandbox card, and the waitlist isn't told cards are live
+    bob = as_user(BOB)
+    assert bob.get("/api/cards").json()["live"] is False
+    assert bob.post("/api/cards/lc_1/embed").status_code == 400
+    assert cards.issuing_live() is False
+
+
 def test_cards_wait_for_issuing(as_user, monkeypatch):
     monkeypatch.setattr(cards, "_status", (time.time(), False))
     alice = as_user(ALICE)

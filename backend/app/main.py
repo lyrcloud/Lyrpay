@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, merchants, lyrbot, mail, money_routes, pay_requests, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
+from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, lithic_client, merchants, lyrbot, mail, money_routes, pay_requests, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
 from app.auth import User, current_user
 from app.money import exponent, from_minor, parse_amount, quantize
 
@@ -2292,16 +2292,28 @@ def admin_audit(_: User = Depends(admin_user)):
 
 # ── Cards (Stripe Issuing) ───────────────────────────────────────────────────
 
+def card_call(call, *args, **kwargs):
+    """A card provider call: Stripe's or Lithic's errors become the same answers."""
+    try:
+        return stripe_call(call, *args, **kwargs)
+    except lithic_client.LithicError as error:
+        raise HTTPException(status_code=502 if not error.definitive else 409, detail=str(error))
+
+
 @app.get("/api/cards")
 def my_cards(user: User = Depends(checked_user)):
     profile = ledger.ensure_profile(user)
-    live = cards.issuing_live()
-    platform = stripe_call(stripe_client.platform) if live else {}
+    live = cards.open_to(is_admin(user))
+    platform = stripe_call(cards.platform) if live else {}
+    lithic = cards.provider() == "lithic"
     return {
         "live": live, "country": platform.get("country", ""), "currency": platform.get("currency", ""),
         "eligible": live and profile.get("country") == platform.get("country"),
         "cards": cards.cards_of(user.sub), "waitlisted": bool(profile.get("cardWaitlist")),
         "publishableKey": cards.PUBLISHABLE_KEY, "termsUrl": cards.CARD_TERMS_URL,
+        # Lithic shows card details with its own SDK, against its sandbox or live servers
+        "provider": cards.provider(), "lithicEnv": ("SANDBOX" if lithic_client.env() == "sandbox" else "PRODUCTION") if lithic else "",
+        "test": lithic and lithic_client.env() == "sandbox",
     }
 
 
@@ -2314,11 +2326,11 @@ def card_waitlist(user: User = Depends(checked_user)):
 
 @app.post("/api/cards")
 def new_card(body: dict, request: Request, user: User = Depends(checked_user)):
-    if not cards.issuing_live():
+    if not cards.open_to(is_admin(user)):
         raise HTTPException(status_code=409, detail="Lyrpay cards aren't available yet. Join the waitlist and we'll email you.")
     details = cards.clean_application(body)
     ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "")
-    card = stripe_call(cards.issue_card, ledger.ensure_profile(user), details, ip, request.headers.get("user-agent", ""))
+    card = card_call(cards.issue_card, ledger.ensure_profile(user), details, ip, request.headers.get("user-agent", ""))
     return {"card": card}
 
 
@@ -2328,7 +2340,7 @@ class CardFreeze(BaseModel):
 
 @app.post("/api/cards/{card_id}/freeze")
 def freeze_card(card_id: str, body: CardFreeze, user: User = Depends(checked_user)):
-    return {"card": stripe_call(cards.set_frozen, user.sub, card_id, body.frozen)}
+    return {"card": card_call(cards.set_frozen, user.sub, card_id, body.frozen)}
 
 
 class CardReveal(BaseModel):
@@ -2355,3 +2367,60 @@ async def issuing_webhook(request: Request):
     if answer is None:
         return {"received": True}
     return JSONResponse(answer, headers={"Stripe-Version": event.get("api_version") or ""})
+
+
+# ── Cards through Lithic ─────────────────────────────────────────────────────
+
+def lithic_url(path: str) -> str:
+    """Where Lithic sends ASA requests and events: the site's own address, which serves the API under /api."""
+    return f"{ALLOWED_ORIGINS[0]}{path}"
+
+
+@app.post("/api/cards/{card_id}/embed")
+def card_embed(card_id: str, request: Request, user: User = Depends(checked_user)):
+    """A short session for Lithic's SDK to show this card's number, expiry and CVV in Lithic's frames; owner only."""
+    item = cards.card_of(user.sub, card_id)
+    if item.get("provider") != "lithic":
+        raise HTTPException(status_code=409, detail="Show this card's details with Stripe.")
+    return {"session": card_call(lithic_client.embed_session, card_id, site_origin(request))}
+
+
+async def lithic_verified(request: Request, secret_for) -> dict:
+    """The JSON body of a signed Lithic request; reads the secret again once if the signature fails (rotation)."""
+    payload = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    for attempt in range(2):
+        try:
+            secret = secret_for()
+        except lithic_client.LithicError as error:
+            logger.warning("Couldn't read Lithic's signing secret: %s", error)
+            secret = None
+        if secret and lithic_client.verify(payload, headers, secret):
+            return json.loads(payload)
+        lithic_client.forget_secrets()
+    raise HTTPException(status_code=400, detail="Bad signature.")
+
+
+@app.post("/api/lithic/asa")
+async def lithic_asa(request: Request):
+    """Lithic asks whether to approve a card payment; answered within its 6 seconds."""
+    return cards.lithic_decision(await lithic_verified(request, lithic_client.asa_secret))
+
+
+@app.post("/api/lithic/events")
+async def lithic_events(request: Request):
+    """What happened to card payments afterwards: captures, refunds, reversals, expiries."""
+    event = await lithic_verified(request, lambda: lithic_client.events_secret(lithic_url("/api/lithic/events")))
+    if event.get("event_type") == "card_transaction.updated" or "events" in (event.get("payload") or event):
+        cards.lithic_transaction(event.get("payload") or event)
+    return {"received": True}
+
+
+@app.post("/api/admin/lithic/setup")
+def lithic_setup(_: User = Depends(admin_user)):
+    """Once per Lithic environment: point ASA and card events at Lyrpay, and switch on request signing."""
+    if not lithic_client.keys():
+        raise HTTPException(status_code=409, detail="Add the Lithic key to the lyrpay/lithic secret first.")
+    result = card_call(lithic_client.enroll, lithic_url("/api/lithic/asa"), lithic_url("/api/lithic/events"))
+    card_call(lithic_client.asa_secret)  # Lithic starts signing ASA requests once the secret exists
+    return {**result, "env": lithic_client.env()}

@@ -1,6 +1,7 @@
-"""Lyrpay Visa cards through Stripe Issuing, spending straight from the Lyrpay balance.
+"""Lyrpay Visa cards, spending straight from the Lyrpay balance: through Lithic when its key is set (lithic_client.py),
+else through Stripe Issuing. Both work the same way below; only the provider's messages differ.
 
-When a card is used, Stripe asks us (issuing_authorization.request) and we approve only if the balance in the card's
+When a card is used, the provider (Stripe or Lithic) asks us (issuing_authorization.request) and we approve only if the balance in the card's
 currency covers it, holding that amount at once. Each authorization keeps a record of how much of the balance it
 holds now ("covered") and how much the merchant has taken ("captured"), so events can arrive in any order:
   - a capture raises captured, and debits more if it went over what's covered (tips, fuel, late charges);
@@ -21,7 +22,7 @@ import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
-from app import ledger, mail, stripe_client
+from app import ledger, lithic_client, mail, stripe_client
 from app.ledger import TABLE_NAME, _now, _put, _tx_item, table
 from app.money import from_minor
 
@@ -57,9 +58,30 @@ def webhook_secret() -> str | None:
     return _webhook_secret or None
 
 
+def provider() -> str:
+    """lithic once its key is set, else stripe. Each card record keeps the provider that made it."""
+    return "lithic" if lithic_client.keys() else "stripe"
+
+
+def platform() -> dict:
+    """The country cards are issued in and their currency. Lithic issues US cards in US dollars."""
+    return {"country": "US", "currency": "USD"} if provider() == "lithic" else stripe_client.platform()
+
+
+def open_to(admin: bool) -> bool:
+    """Whether this person can get and use a card now. Lithic's sandbox is for admins only: its pretend payments
+    would spend real Lyrpay balances, and the waitlist isn't told about it."""
+    if provider() == "lithic" and lithic_client.env() == "sandbox":
+        return admin
+    return issuing_live()
+
+
 def issuing_live() -> bool:
-    """Whether Stripe has switched Issuing on for the account and the approval webhook is set up; checked every 10 min."""
+    """Whether cards are live for everyone: Lithic with live keys, or Stripe Issuing switched on with its approval
+    webhook set up (checked every 10 min). Only then is the waitlist emailed."""
     global _status
+    if provider() == "lithic":
+        return lithic_client.env() == "live"
     if _status and time.time() - _status[0] < STATUS_TTL_SECONDS:
         return _status[1]
     try:
@@ -91,7 +113,7 @@ def notify_waitlist() -> dict:
     checks cost one read. Called by the keep-warm ping; safe to run again (each person is marked before sending)."""
     if ledger.get_item(*LAUNCH_KEY):
         return {"done": True}
-    country = stripe_client.platform()["country"]
+    country = platform()["country"]
     sent = skipped = 0
     for profile in ledger.profiles():
         if not profile.get("cardWaitlist") or profile.get("cardLaunchEmailed"):
@@ -140,12 +162,28 @@ def clean_application(body: dict) -> dict:
 def issue_card(profile: dict, details: dict, ip: str, user_agent: str) -> dict:
     """Make the person a cardholder (once) and give them a virtual card in the platform's currency."""
     sub = profile["pk"].removeprefix("USER#")
-    platform = stripe_client.platform()
+    where = platform()
     country = profile.get("country", "")
-    if country != platform["country"]:
-        raise CardError(f"Lyrpay cards are available to people living in {platform['country']} for now.")
+    if country != where["country"]:
+        raise CardError(f"Lyrpay cards are available to people living in {where['country']} for now.")
     if any(c["status"] != "canceled" for c in cards_of(sub)):
         raise CardError("You already have a Lyrpay card.")
+    name = f"{details['first']} {details['last']}"
+    if provider() == "lithic":
+        # Sandbox cards go on the program's default account. Live Lithic programs also need the person enrolled as an
+        # account holder (their identity checked) before a card: that comes with Lithic's approval of the program
+        card = lithic_client.create_card(sub, name)
+        item = {
+            "pk": f"USER#{sub}", "sk": f"CARD#{card['token']}", "cardId": card["token"], "last4": card["last_four"],
+            "brand": "Visa", "expMonth": int(card["exp_month"]), "expYear": int(card["exp_year"]),
+            "currency": (card.get("cardholder_currency") or "USD").upper(),
+            "status": lithic_client.STATUS.get(card.get("state", ""), "inactive"), "created": _now(), "name": name,
+            "provider": "lithic",
+        }
+        table().put_item(Item=item)
+        # Lithic's transaction events name only the card: this finds whose it is
+        table().put_item(Item={"pk": f"CARDOWNER#{card['token']}", "sk": "CARD", "sub": sub})
+        return public_card(item)
     cardholder = profile.get("cardholder")
     if not cardholder:
         cardholder = stripe_client.create_cardholder(
@@ -155,7 +193,7 @@ def issue_card(profile: dict, details: dict, ip: str, user_agent: str) -> dict:
             ip=ip, user_agent=user_agent, accepted_at=int(time.time()),
         )["id"]
         ledger.update_profile(sub, cardholder=cardholder)
-    card = stripe_client.create_card(user_sub=sub, cardholder=cardholder, currency=platform["currency"],
+    card = stripe_client.create_card(user_sub=sub, cardholder=cardholder, currency=where["currency"],
                                      per_authorization_limit=PER_AUTHORIZATION_LIMIT)
     item = {
         "pk": f"USER#{sub}", "sk": f"CARD#{card['id']}", "cardId": card["id"], "last4": card["last4"],
@@ -173,7 +211,8 @@ def cards_of(sub: str) -> list[dict]:
 
 
 def public_card(item: dict) -> dict:
-    return {k: (int(v) if k in ("expMonth", "expYear") else v) for k, v in item.items() if k not in ("pk", "sk")}
+    return {k: (int(v) if k in ("expMonth", "expYear") else v) for k, v in item.items() if k not in ("pk", "sk")} | {
+        "provider": item.get("provider", "stripe")}
 
 
 def card_of(sub: str, card_id: str) -> dict:
@@ -187,7 +226,11 @@ def set_frozen(sub: str, card_id: str, frozen: bool) -> dict:
     item = card_of(sub, card_id)
     if item["status"] == "canceled":
         raise CardError("That card is cancelled.")
-    status = stripe_client.set_card_status(card_id, "inactive" if frozen else "active")["status"]
+    if item.get("provider") == "lithic":
+        state = lithic_client.set_state(card_id, "PAUSED" if frozen else "OPEN")["state"]
+        status = lithic_client.STATUS.get(state, "inactive")
+    else:
+        status = stripe_client.set_card_status(card_id, "inactive" if frozen else "active")["status"]
     table().update_item(Key={"pk": item["pk"], "sk": item["sk"]}, UpdateExpression="SET #s = :s",
                         ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":s": status})
     return public_card({**item, "status": status})
@@ -233,22 +276,27 @@ def _balance_change(sub: str, currency: str, amount: Decimal, must_cover: bool) 
 
 
 def hold(auth: dict, force: bool = False) -> bool:
-    """Approve and hold a new authorization if the balance covers it. force (Stripe approved it without asking us,
-    after a timeout) holds it even if that overdraws. True when approved."""
+    """A Stripe authorization: approve and hold it if the balance covers it. force (Stripe approved it without asking
+    us, after a timeout) holds it even if that overdraws. True when approved."""
     sub = _owner(auth.get("card") or {})
     if not sub:
         return False
     pending = auth.get("pending_request") or {}
     currency = (pending.get("currency") or auth.get("currency") or "").upper()
     amount = from_minor(int(pending.get("amount") if pending else auth.get("amount", 0)), currency)
+    merchant = (auth.get("merchant_data") or {}).get("name") or "Card payment"
+    return _hold(sub, auth["id"], currency, amount, merchant, (auth.get("card") or {}).get("last4", ""), force)
+
+
+def _hold(sub: str, auth_id: str, currency: str, amount: Decimal, merchant: str, last4: str, force: bool = False) -> bool:
+    """Hold `amount` of the balance for a new card authorization, unless it's held already. Fails rather than
+    overdraw, unless force. True when approved."""
     if amount <= 0:
         return True
-    if ledger.get_item(f"CARDAUTH#{auth['id']}", "AUTH"):
+    if ledger.get_item(f"CARDAUTH#{auth_id}", "AUTH"):
         return True
-    merchant = (auth.get("merchant_data") or {}).get("name") or "Card payment"
-    tx = _tx_item(sub, "card", currency, -amount, counterparty=merchant, status="pending", reference=auth["id"],
-                  card=(auth.get("card") or {}).get("last4", ""))
-    record = {**_auth_key(auth["id"]), "sub": sub, "currency": currency, "held": amount, "covered": amount,
+    tx = _tx_item(sub, "card", currency, -amount, counterparty=merchant, status="pending", reference=auth_id, card=last4)
+    record = {**_auth_key(auth_id), "sub": sub, "currency": currency, "held": amount, "covered": amount,
               "captured": Decimal(0), "txSk": tx["sk"], "merchant": merchant, "at": _now()}
     try:
         table().meta.client.transact_write_items(TransactItems=[
@@ -261,7 +309,7 @@ def hold(auth: dict, force: bool = False) -> bool:
         if error.response["Error"]["Code"] != "TransactionCanceledException":
             raise
         # Asked twice for the same authorization: keep the first answer
-        return bool(ledger.get_item(f"CARDAUTH#{auth['id']}", "AUTH"))
+        return bool(ledger.get_item(f"CARDAUTH#{auth_id}", "AUTH"))
 
 
 def _settle(auth_id: str, captured_delta: Decimal = Decimal(0), close: bool = False, marker: dict | None = None):
@@ -323,13 +371,18 @@ def apply_transaction(txn: dict):
         logger.warning("Card transaction %s has no Lyrpay owner", txn["id"])
         return
     merchant = (txn.get("merchant_data") or {}).get("name") or "Card"
-    refund = txn.get("type") == "refund"
-    tx = _tx_item(sub, "card", currency, amount if refund else -amount, counterparty=f"Refund · {merchant}" if refund else merchant,
-                  status="paid", reference=txn["id"])
+    _post(sub, marker, currency, amount if txn.get("type") == "refund" else -amount, merchant, txn["id"])
+
+
+def _post(sub: str, marker: dict, currency: str, amount: Decimal, merchant: str, reference: str):
+    """A card refund (amount > 0) or a charge with no authorization behind it (amount < 0), applied once (marker)."""
+    refund = amount > 0
+    tx = _tx_item(sub, "card", currency, amount, counterparty=f"Refund · {merchant}" if refund else merchant,
+                  status="paid", reference=reference)
     try:
         table().meta.client.transact_write_items(TransactItems=[
             _put(marker, "attribute_not_exists(pk)"),
-            _balance_change(sub, currency, amount if refund else -amount, must_cover=False),
+            _balance_change(sub, currency, amount, must_cover=False),
             _put(tx),
         ])
     except ClientError as error:
@@ -355,3 +408,84 @@ def handle_event(event: dict) -> dict | None:
             table().update_item(Key={"pk": f"USER#{sub}", "sk": f"CARD#{obj['id']}"}, UpdateExpression="SET #s = :s",
                                 ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":s": obj.get("status", "")})
     return None
+
+
+# ── Lithic ────────────────────────────────────────────────────────────────────
+
+def _lithic_owner(card_token: str) -> str | None:
+    return (ledger.get_item(f"CARDOWNER#{card_token}", "CARD") or {}).get("sub")
+
+
+def _amount(obj: dict, key: str = "cardholder") -> tuple[str, Decimal]:
+    """(currency, amount) of a Lithic authorization or transaction event, in the cardholder's currency."""
+    found = (obj.get("amounts") or {}).get(key) or {}
+    currency = (found.get("currency") or obj.get("cardholder_currency") or "USD").upper()
+    minor = found.get("amount") if found.get("amount") is not None else obj.get("amount", 0)
+    return currency, from_minor(abs(int(minor or 0)), currency)
+
+
+def lithic_decision(request: dict) -> dict:
+    """Lithic's ASA: approve a card payment only if the owner's balance covers it, holding it at once."""
+    card = request.get("card") or {}
+    sub = _lithic_owner(card.get("token", ""))
+    status = request.get("status", "")
+    if not sub:
+        logger.warning("Lithic asked about card %s, which isn't a Lyrpay card", card.get("token"))
+        return {"result": "SUSPECTED_FRAUD"}
+    if status == "BALANCE_INQUIRY":
+        currency = (request.get("cardholder_currency") or "USD").upper()
+        balance = (ledger.get_item(f"USER#{sub}", f"BAL#{currency}") or {}).get("amount", Decimal(0))
+        minor = int(Decimal(balance) * 100)
+        return {"result": "APPROVED", "balance": {"amount": minor, "available": minor}}
+    if status in ("CREDIT_AUTHORIZATION", "FINANCIAL_CREDIT_AUTHORIZATION"):
+        return {"result": "APPROVED"}  # money coming back: credited when the transaction event says it settled
+    currency, amount = _amount(request)
+    merchant = (request.get("merchant") or {}).get("descriptor") or "Card payment"
+    approved = _hold(sub, request["token"], currency, amount, merchant, card.get("last_four", ""))
+    return {"result": "APPROVED" if approved else "INSUFFICIENT_FUNDS"}
+
+
+DEBIT_AUTHORIZATIONS = ("AUTHORIZATION", "FINANCIAL_AUTHORIZATION")
+CREDITS = ("RETURN", "CREDIT_AUTHORIZATION_ADVICE", "FINANCIAL_CREDIT_AUTHORIZATION", "CORRECTION_CREDIT")
+DEBITS = ("RETURN_REVERSAL", "CORRECTION_DEBIT")
+FINAL = ("SETTLED", "VOIDED", "EXPIRED", "DECLINED")
+
+
+def lithic_transaction(txn: dict):
+    """A card_transaction.updated event: apply each of the transaction's events once (by its token), then close the
+    authorization once the transaction is final, giving back whatever was held but not taken."""
+    token, card_token = txn.get("token", ""), txn.get("card_token", "")
+    record = ledger.get_item(f"CARDAUTH#{token}", "AUTH")
+    sub = (record or {}).get("sub") or _lithic_owner(card_token)
+    if not sub:
+        logger.warning("Lithic transaction %s is on card %s, which isn't a Lyrpay card", token, card_token)
+        return
+    merchant = (txn.get("merchant") or {}).get("descriptor") or "Card"
+    for event in txn.get("events") or []:
+        kind, marker = event.get("type", ""), {"pk": f"CARDTXN#{event.get('token')}", "sk": "TXN", "at": _now()}
+        if ledger.get_item(marker["pk"], marker["sk"]):
+            continue
+        currency, amount = _amount(event)
+        if kind in DEBIT_AUTHORIZATIONS and event.get("result") == "APPROVED":
+            # Normally held already when Lyrpay approved it; this catches approvals Lithic made without asking
+            _hold(sub, token, currency, amount, merchant, "", force=True)
+            if kind == "FINANCIAL_AUTHORIZATION":
+                _settle(token, captured_delta=amount, marker=marker)  # authorized and taken in one message
+                continue
+        elif kind == "CLEARING":
+            if event.get("effective_polarity") == "CREDIT":
+                _post(sub, marker, currency, amount, merchant, event.get("token", ""))
+            elif ledger.get_item(f"CARDAUTH#{token}", "AUTH"):
+                _settle(token, captured_delta=amount, marker=marker)
+            else:
+                _post(sub, marker, currency, -amount, merchant, event.get("token", ""))
+            continue
+        elif kind in CREDITS:
+            _post(sub, marker, currency, amount, merchant, event.get("token", ""))
+            continue
+        elif kind in DEBITS:
+            _post(sub, marker, currency, -amount, merchant, event.get("token", ""))
+            continue
+        table().put_item(Item=marker)  # authorizations, reversals, expiries: nothing more to apply for the event itself
+    if txn.get("status") in FINAL and ledger.get_item(f"CARDAUTH#{token}", "AUTH"):
+        _settle(token, close=True)
