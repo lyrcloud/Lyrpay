@@ -395,6 +395,16 @@ def _settle(pk: str, sk: str, status: str) -> dict:
     }}
 
 
+def note_instant(tx: dict, outcome: str, payout_id: str = ""):
+    """How an instant withdrawal went: 'sent' (paid out in minutes, the fee kept) or 'standard' (Stripe couldn't pay it
+    instantly, so it goes on the usual schedule and no fee is taken)."""
+    table().update_item(
+        Key={"pk": tx["pk"], "sk": tx["sk"]}, UpdateExpression="SET instant = :o, payout = :p",
+        ExpressionAttributeValues={":o": outcome, ":p": payout_id},
+    )
+    tx["instant"], tx["payout"] = outcome, payout_id
+
+
 def fail_withdrawal(tx: dict):
     """The transfer was refused or returned: put the money back on the balance."""
     sub = tx["pk"].removeprefix("USER#")

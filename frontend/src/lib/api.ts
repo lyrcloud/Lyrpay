@@ -221,6 +221,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** unavailable: bank setup isn't switched on yet (Stripe Connect off). provider 'plaid': bank is the linked account's label and test is true for Plaid's sandbox (admins only) */
 export type Payouts = {
   status: 'none' | 'incomplete' | 'ready' | 'unavailable'; currency: string; provider: 'plaid' | 'stripe'; bank?: string; test?: boolean;
+  /** Stripe: the person's card or bank takes instant payouts, for instantFeeBps (100 = 1%) of the amount */
+  instant?: boolean; instantFeeBps?: number;
   /** Withdrawals through Wise, in any currency: null while off. accounts: saved bank account labels by currency */
   wise?: WiseInfo | null;
 };
@@ -335,8 +337,11 @@ export const api = {
   kycCheck: (code: string) => post<{ kyc: Kyc }>('/kyc/phone/check', { code }),
   adminAudit: () => request<{ entries: AuditEntry[] }>('/admin/audit'),
   adminOverview: (days = 14) => request<AdminOverview>(`/admin/overview?days=${days}`),
-  withdraw: (amount: string, currency = '', rail = '') =>
-    post<{ withdrawn: string; currency: string; status: 'paid' | 'pending' } & Statement>('/withdraw', { amount, currency, rail }),
+  // speed 'instant': paid out in minutes for a fee. instant in the answer: 'sent', 'standard' (couldn't go instantly,
+  // so no fee was taken) or ''
+  withdraw: (amount: string, currency = '', rail = '', speed = '') =>
+    post<{ withdrawn: string; currency: string; status: 'paid' | 'pending'; instant?: '' | 'sent' | 'standard'; fee?: string } & Statement>(
+      '/withdraw', { amount, currency, rail, speed }),
   wiseRequirements: (currency: string, details?: unknown) =>
     post<{ currency: string; types: WiseAccountType[] }>('/wise/requirements', { currency, details: details ?? {} }),
   wiseRecipient: (currency: string, type: string, details: Record<string, string>) =>

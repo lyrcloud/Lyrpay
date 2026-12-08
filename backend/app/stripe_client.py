@@ -5,7 +5,7 @@ from decimal import Decimal
 import boto3
 import httpx
 
-from app.money import THREE_DECIMAL, to_minor
+from app.money import THREE_DECIMAL, from_minor, to_minor
 
 API = "https://api.stripe.com/v1"
 SECRET_ID = os.getenv("STRIPE_SECRET_ID", "lyrpay/stripe")
@@ -38,14 +38,17 @@ def secret_key() -> str | None:
 
 def _request(
     method: str, path: str, data: dict | None = None, idempotency_key: str | None = None, params: dict | None = None,
-    version: str | None = None,
+    version: str | None = None, account: str | None = None,
 ) -> dict:
+    """account: a connected account to act as (the Stripe-Account header), e.g. for its balance or its payouts."""
     key = secret_key()
     if not key:
         raise StripeError("Payments aren't switched on yet.", definitive=True)
     headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
     if version:
         headers["Stripe-Version"] = version
+    if account:
+        headers["Stripe-Account"] = account
     try:
         response = httpx.request(method, f"{API}{path}", params=params, data=data, auth=(key, ""), headers=headers, timeout=20)
         body = response.json()
@@ -197,6 +200,39 @@ def transfer_to(account_id: str, amount: Decimal, currency: str, reference: str,
         data["source_transaction"] = source_transaction
         key = f"lyrpay-withdraw-{reference}-src-{source_transaction}"
     return _request("POST", "/transfers", data, idempotency_key=key)
+
+
+# Instant payouts (docs.stripe.com/connect/instant-payouts): after the transfer, Stripe can pay the connected account's
+# eligible debit card or bank in minutes instead of on its usual schedule, for a fee Stripe charges the platform
+
+def instant_destination(account_id: str, currency: str) -> str | None:
+    """The person's debit card or bank account that takes instant payouts in `currency`: the default one first."""
+    found = _request("GET", f"/accounts/{account_id}/external_accounts", params={"limit": 10})["data"]
+    eligible = [x for x in found if "instant" in (x.get("available_payout_methods") or [])
+                and str(x.get("currency", "")).upper() == currency.upper()]
+    eligible.sort(key=lambda x: not x.get("default_for_currency"))
+    return eligible[0]["id"] if eligible else None
+
+
+def instant_available(account_id: str, currency: str) -> Decimal:
+    """How much of the connected account's balance in `currency` Stripe can pay out instantly right now."""
+    balance = _request("GET", "/balance", account=account_id)
+    minor = sum(b["amount"] for b in balance.get("instant_available") or [] if b.get("currency") == currency.lower())
+    return from_minor(minor, currency)
+
+
+def instant_payout(account_id: str, amount: Decimal, currency: str, destination: str, reference: str) -> dict:
+    return _request("POST", "/payouts", {
+        "amount": stripe_amount(amount, currency), "currency": currency.lower(), "method": "instant",
+        "destination": destination, "metadata[lyrpay_tx]": reference,
+    }, idempotency_key=f"lyrpay-instant-{reference}", account=account_id)
+
+
+def reverse_transfer(transfer_id: str, amount: Decimal, currency: str, reference: str) -> dict:
+    """Take part of a transfer back from the connected account to the platform (the instant payout fee)."""
+    return _request("POST", f"/transfers/{transfer_id}/reversals", {
+        "amount": stripe_amount(amount, currency), "metadata[lyrpay_tx]": reference,
+    }, idempotency_key=f"lyrpay-instant-fee-{reference}")
 
 
 def checkout_charge(session_id: str) -> dict | None:

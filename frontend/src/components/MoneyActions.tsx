@@ -566,6 +566,7 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
   enabled: boolean; payouts: Payouts | null; setPayouts: (payouts: Payouts | null) => void;
 }) {
   const [amount, setAmount] = useState('');
+  const [instant, setInstant] = useState(false);
   const { busy, error, run } = useAction();
 
   const setUp = run(async () => {
@@ -581,10 +582,15 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
   const plaid = payouts?.provider === 'plaid';
 
   const submit = run(async () => {
-    const result = await api.withdraw(amount);
+    const fast = instant && !!payouts?.instant;
+    const result = await api.withdraw(amount, '', '', fast ? 'instant' : '');
     onStatement(result);
     const sum = formatMoney(result.withdrawn, result.currency);
-    onNotice(result.status === 'paid'
+    onNotice(result.instant === 'sent'
+      ? `${formatMoney(Number(result.withdrawn) - Number(result.fee ?? 0), result.currency)} is arriving in your account within minutes (instant fee ${formatMoney(result.fee ?? 0, result.currency)}).`
+      : result.instant === 'standard'
+        ? `Instant payout wasn't available this time, so ${sum} is on its way by standard payout, with no fee.`
+        : result.status === 'paid'
       ? `${sum} is on its way to your bank.`
       : plaid
         ? `${sum} is on its way to your bank. It usually arrives in 1–2 business days.`
@@ -617,6 +623,11 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
   }
 
   const { currency } = payouts;
+  const bps = payouts.instantFeeBps ?? 100;
+  const value = Number(amount) || 0;
+  // In whole cents, rounded up, as the server does
+  const fee = Math.ceil(Math.round(value * 100) * bps / 10000) / 100;
+  const fast = instant && !!payouts.instant;
   return (
     <form className="form" onSubmit={submit}>
       {testMode}
@@ -628,10 +639,22 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
         Available: {formatMoney(balances[currency] ?? 0, currency)}. Withdrawals are paid in {currency}; convert other
         currencies first. {plaid
           ? `Sent to ${payouts.bank} by bank transfer (ACH) in 1–2 business days.`
-          : 'Stripe pays out to your bank in about 2 business days.'}
+          : fast ? '' : 'Stripe pays out to your bank in about 2 business days.'}
       </p>
+      {payouts.instant && (
+        <div className="speed-choice" role="radiogroup" aria-label="Withdrawal speed">
+          <label><input type="radio" name="speed" checked={!instant} onChange={() => setInstant(false)} />
+            {' '}Standard · free · about 2 business days</label>
+          <label><input type="radio" name="speed" checked={instant} onChange={() => setInstant(true)} />
+            {' '}Instant · {bps / 100}% fee · within minutes</label>
+        </div>
+      )}
+      {fast && value > 0 && (
+        <p className="hint">Instant fee {formatMoney(fee, currency)}. You'll receive {formatMoney(Math.max(value - fee, 0), currency)} in
+          minutes. If Stripe can't pay it instantly, it goes by standard payout and no fee is taken.</p>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : 'Withdraw'}</button>
+      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : fast ? 'Withdraw instantly' : 'Withdraw'}</button>
       <button type="button" className="link" disabled={busy} onClick={setUp}>Change bank account</button>
     </form>
   );

@@ -141,6 +141,64 @@ def payouts_ready(monkeypatch):
     monkeypatch.setattr(stripe_client, "create_connected_account", lambda **_: {"id": "acct_1"})
     monkeypatch.setattr(stripe_client, "onboarding_link", lambda account, origin: f"https://connect.stripe.com/{account}")
     monkeypatch.setattr(stripe_client, "find_transfer", lambda account, reference: None)
+    monkeypatch.setattr(stripe_client, "instant_destination", lambda account, currency: None)  # no instant bank
+
+
+def test_instant_withdrawal_pays_in_minutes_less_the_fee(as_user, payouts_ready, monkeypatch):
+    calls = []
+    monkeypatch.setattr(stripe_client, "transfer_to", lambda *args: calls.append(("transfer",) + args[:3]) or {"id": "tr_9"})
+    monkeypatch.setattr(stripe_client, "instant_destination", lambda account, currency: "card_1")
+    monkeypatch.setattr(stripe_client, "instant_available", lambda account, currency: Decimal("100"))
+    monkeypatch.setattr(stripe_client, "instant_payout", lambda account, amount, currency, destination, ref:
+                        calls.append(("payout", account, amount, destination)) or {"id": "po_1"})
+    monkeypatch.setattr(stripe_client, "reverse_transfer", lambda transfer, amount, currency, ref:
+                        calls.append(("fee back", transfer, amount)) or {"id": "trr_1"})
+    client = as_user(ALICE)
+    client.post("/api/topup/confirm", json={"sessionId": "cs_test_i1"})
+    client.patch("/api/me", json={"country": "US"})
+    client.post("/api/payouts/onboard")
+    payouts = client.get("/api/payouts").json()
+    assert (payouts["instant"], payouts["instantFeeBps"]) == (True, 100)
+
+    # 1% of $20.01 is 20.01 cents, rounded up to 21: the whole $20.01 leaves the balance, $19.80 arrives in minutes
+    result = client.post("/api/withdraw", json={"amount": "20.01", "speed": "instant"}).json()
+    assert (result["instant"], result["fee"], result["balances"]) == ("sent", "0.21", {"USD": "29.99"})
+    assert calls == [("transfer", "acct_1", Decimal("20.01"), "USD"), ("payout", "acct_1", Decimal("19.80"), "card_1"),
+                     ("fee back", "tr_9", Decimal("0.21"))]
+
+    # Stripe can't pay it instantly (e.g. the funds haven't cleared): standard payout, and no fee is taken back
+    calls.clear()
+    monkeypatch.setattr(stripe_client, "instant_available", lambda account, currency: Decimal("0"))
+    result = client.post("/api/withdraw", json={"amount": "10", "speed": "instant"}).json()
+    assert (result["instant"], result["fee"]) == ("standard", "0.00")
+    assert calls == [("transfer", "acct_1", Decimal("10"), "USD")]
+    # Too small to pay out instantly once the fee is off
+    assert "Instant withdrawals are from" in client.post("/api/withdraw", json={"amount": "0.50", "speed": "instant"}).json()["detail"]
+
+
+def test_instant_withdrawal_needs_an_instant_bank(as_user, payouts_ready, monkeypatch):
+    monkeypatch.setattr(stripe_client, "transfer_to", lambda *args: {"id": "tr_1"})
+    client = as_user(ALICE)
+    client.post("/api/topup/confirm", json={"sessionId": "cs_test_i2"})
+    client.patch("/api/me", json={"country": "US"})
+    client.post("/api/payouts/onboard")
+    assert client.get("/api/payouts").json()["instant"] is False
+    assert client.post("/api/withdraw", json={"amount": "10", "speed": "instant"}).status_code == 409
+    assert client.get("/api/me").json()["balances"] == {"USD": "50.00"}  # nothing left the balance
+
+
+def test_instant_payout_calls_send_the_right_requests(monkeypatch):
+    sent = []
+    monkeypatch.setattr(stripe_client, "_request", lambda method, path, data=None, **kw: sent.append((method, path, data, kw)) or {"id": "x"})
+    stripe_client.instant_payout("acct_1", Decimal("19.80"), "USD", "card_1", "tx1")
+    method, path, data, kw = sent[0]
+    assert (method, path, kw["account"], data["method"], data["amount"], data["destination"]) == (
+        "POST", "/payouts", "acct_1", "instant", 1980, "card_1")
+    monkeypatch.setattr(stripe_client, "_request", lambda method, path, data=None, **kw: {"data": [
+        {"id": "ba_std", "currency": "usd", "available_payout_methods": ["standard"], "default_for_currency": True},
+        {"id": "card_1", "currency": "usd", "available_payout_methods": ["standard", "instant"]},
+    ]})
+    assert stripe_client.instant_destination("acct_1", "USD") == "card_1"
 
 
 def test_withdraw_after_onboarding(as_user, payouts_ready, monkeypatch):
@@ -153,7 +211,8 @@ def test_withdraw_after_onboarding(as_user, payouts_ready, monkeypatch):
     assert client.post("/api/withdraw", json={"amount": "10"}).status_code == 409  # not onboarded yet
 
     assert client.post("/api/payouts/onboard").json()["url"].endswith("acct_1")
-    assert client.get("/api/payouts").json() == {"status": "ready", "currency": "USD", "provider": "stripe", "wise": None}
+    assert client.get("/api/payouts").json() == {"status": "ready", "currency": "USD", "provider": "stripe", "wise": None,
+                                                 "instant": False, "instantFeeBps": 100}
     result = client.post("/api/withdraw", json={"amount": "10"}).json()
     assert result["balances"] == {"USD": "40.00"}
     assert result["transactions"][0]["status"] == "paid"

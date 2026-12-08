@@ -1316,6 +1316,7 @@ def send_withdrawal(tx: dict, profile: dict) -> str:
             # and the sweep sends it later
             transfer = transfer_from_topup(tx, account_id)
             if transfer:
+                send_instant(tx, account_id, transfer)
                 ledger.finish_withdrawal(tx, transfer["id"])
                 return "paid"
             logger.warning("Withdrawal %s waits: Stripe's available balance is too low (%s)", tx["id"], error)
@@ -1324,8 +1325,49 @@ def send_withdrawal(tx: dict, profile: dict) -> str:
         logger.warning("Withdrawal %s refused by Stripe: %s", tx["id"], error)
         ledger.fail_withdrawal(tx)
         return "failed"
+    send_instant(tx, account_id, transfer)
     ledger.finish_withdrawal(tx, transfer["id"])
     return "paid"
+
+
+# Stripe's price for an instant payout from a Connect platform (stripe.com/connect/pricing: "1% of payout volume"),
+# passed on to the person at cost
+INSTANT_FEE_BPS = Decimal(os.getenv("INSTANT_FEE_BPS", "100"))
+INSTANT_MIN, INSTANT_MAX = Decimal("0.50"), Decimal("9999")  # per payout, in US dollars
+
+
+def instant_fee(amount: Decimal, currency: str) -> Decimal:
+    return (amount * INSTANT_FEE_BPS / 10000).quantize(Decimal(1).scaleb(-exponent(currency)), rounding=ROUND_UP)
+
+
+def send_instant(tx: dict, account_id: str, transfer: dict):
+    """For an instant withdrawal, once its transfer is made: pay the person's card or bank in minutes, less the fee, then
+    take the fee back from the transfer. When Stripe can't pay it instantly the whole transfer goes on the usual
+    schedule and no fee is taken. Never fails the withdrawal itself: the money is already on its way either way."""
+    if tx.get("speed") != "instant" or tx.get("instant"):
+        return
+    amount, currency = -tx["amount"], tx["currency"]
+    fee = Decimal(str(tx.get("fee") or 0))
+    net = amount - fee
+    try:
+        destination = stripe_client.instant_destination(account_id, currency)
+        if not destination or stripe_client.instant_available(account_id, currency) < net:
+            # e.g. a transfer paid from a card top-up that hasn't cleared yet
+            logger.info("Withdrawal %s: instant payout not possible now, sent on the usual schedule", tx["id"])
+            ledger.note_instant(tx, "standard")
+            return
+        payout = stripe_client.instant_payout(account_id, net, currency, destination, tx["id"])
+    except stripe_client.StripeError as error:
+        logger.warning("Withdrawal %s: instant payout refused (%s), sent on the usual schedule", tx["id"], error)
+        ledger.note_instant(tx, "standard")
+        return
+    ledger.note_instant(tx, "sent", payout["id"])
+    if fee > 0:
+        try:
+            stripe_client.reverse_transfer(transfer["id"], fee, currency, tx["id"])
+        except stripe_client.StripeError as error:
+            # The fee stays with the person and reaches them on the usual schedule: Lyrpay pays Stripe's fee this time
+            logger.warning("Withdrawal %s: couldn't take back the instant fee from %s: %s", tx["id"], transfer["id"], error)
 
 
 TOPUPS_TO_TRY = 5
@@ -1616,7 +1658,19 @@ def payouts_main(user: User, profile: dict) -> dict:
         return {"status": "unavailable" if connect_off() else "none", "currency": currency, "provider": "stripe"}
     account = stripe_call(stripe_client.get_account, account_id)
     ready = account.get("payouts_enabled") and account.get("capabilities", {}).get("transfers") == "active"
-    return {"status": "ready" if ready else "incomplete", "currency": currency, "provider": "stripe"}
+    return {"status": "ready" if ready else "incomplete", "currency": currency, "provider": "stripe",
+            "instant": bool(ready) and instant_offered(account_id, currency), "instantFeeBps": int(INSTANT_FEE_BPS)}
+
+
+def instant_offered(account_id: str, currency: str) -> bool:
+    """Whether the person's card or bank takes instant payouts (US dollars only). False when Stripe won't say."""
+    if currency != "USD":
+        return False
+    try:
+        return stripe_client.instant_destination(account_id, currency) is not None
+    except stripe_client.StripeError as error:
+        logger.warning("Stripe wouldn't list the payout accounts of %s: %s", account_id, error)
+        return False
 
 
 class Onboard(BaseModel):
@@ -1734,6 +1788,7 @@ class Withdraw(BaseModel):
     amount: str
     currency: str = ""
     rail: str = ""  # "wise" for a withdrawal through Wise, in `currency`
+    speed: str = ""  # "instant": Stripe pays the person's card or bank in minutes, for INSTANT_FEE_BPS
 
 
 @app.post("/api/withdraw")
@@ -1756,6 +1811,14 @@ def withdraw(body: Withdraw, user: User = Depends(checked_user)):
             raise HTTPException(status_code=409, detail="Finish setting up bank payouts first.")
         currency, details = stripe_call(stripe_client.platform)["currency"], {}
     amount = parse_amount(body.amount, currency)
+    if body.speed == "instant":
+        if "rail" in details or not instant_offered(account_id, currency):
+            raise HTTPException(status_code=409, detail="Instant withdrawals aren't available for your bank. Choose standard.")
+        fee = instant_fee(amount, currency)
+        if not INSTANT_MIN <= amount - fee <= INSTANT_MAX:
+            raise ValueError(f"Instant withdrawals are from {money_text(INSTANT_MIN + instant_fee(INSTANT_MIN, currency), currency)} "
+                             f"to {money_text(INSTANT_MAX, currency)}.")
+        details = {**details, "speed": "instant", "fee": fee}
     try:
         tx = ledger.start_withdrawal(user.sub, currency, amount, **details)
     except ledger.InsufficientFunds:
@@ -1763,7 +1826,11 @@ def withdraw(body: Withdraw, user: User = Depends(checked_user)):
     outcome = send_withdrawal(tx, profile)
     if outcome == "failed":
         raise HTTPException(status_code=502, detail="The bank transfer was refused, so nothing left your balance.")
-    return {"withdrawn": money(amount, currency), "currency": currency, "status": outcome, **statement(user.sub, is_admin(user))}
+    # instant: "sent" (arriving in minutes, less the fee), "standard" (couldn't go instantly, so no fee), "" otherwise
+    instant = tx.get("instant", "")
+    return {"withdrawn": money(amount, currency), "currency": currency, "status": outcome, "instant": instant,
+            "fee": money(Decimal(str(tx.get("fee") or 0)) if instant == "sent" else Decimal(0), currency),
+            **statement(user.sub, is_admin(user))}
 
 
 def withdraw_wise(body: Withdraw, user: User, profile: dict) -> dict:
