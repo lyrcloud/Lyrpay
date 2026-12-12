@@ -29,7 +29,7 @@ MOBILE_LINES = {"mobile", "personal", "fixedVoip"}
 REFUSED_LINES = {"nonFixedVoip", "voip", "landline", "tollFree", "premium", "sharedCost", "uan", "voicemail", "pager"}
 
 _twilio: dict | None = None
-_twilio_read = 0.0
+_twilio_read = float("-inf")  # never read; not 0.0, as monotonic() counts from boot and can be under 300 s
 
 
 class KycError(Exception):

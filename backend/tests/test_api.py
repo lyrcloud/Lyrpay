@@ -1079,7 +1079,7 @@ def pm_config(**on):
 def test_topup_methods_follow_country_and_dashboard(as_user, monkeypatch):
     from app import topup_methods
 
-    monkeypatch.setattr(topup_methods, "_enabled_read", 0.0)
+    monkeypatch.setattr(topup_methods, "_enabled_read", float("-inf"))
     monkeypatch.setattr(stripe_client, "payment_method_configurations",
                         lambda: pm_config(upi="on", ideal="off", amazon_pay="on", us_bank_account="on"))
     assert topup_methods.for_country("in")["local"][0] == {"type": "upi", "label": "UPI", "currency": "INR"}
@@ -1098,7 +1098,7 @@ def test_topup_methods_follow_country_and_dashboard(as_user, monkeypatch):
 def test_local_method_opens_checkout_on_it_in_a_currency_it_takes(as_user, monkeypatch):
     from app import topup_methods
 
-    monkeypatch.setattr(topup_methods, "_enabled_read", 0.0)
+    monkeypatch.setattr(topup_methods, "_enabled_read", float("-inf"))
     monkeypatch.setattr(stripe_client, "payment_method_configurations",
                         lambda: pm_config(upi="on", alipay="on", wechat_pay="on"))
     monkeypatch.setattr(rates, "usd_rates", lambda: {"updated": "today", "rates": {"USD": 1, "EUR": 0.9, "INR": 80, "CNY": 7}})
@@ -1144,7 +1144,7 @@ def test_topup_methods_read_the_accounts_own_settings_not_an_apps(monkeypatch):
 
     app_config = {**pm_config()[0], "application": "ca_someapp"}
     own = pm_config(klarna="on", afterpay_clearpay="on", blik="on")[0]
-    monkeypatch.setattr(topup_methods, "_enabled_read", 0.0)
+    monkeypatch.setattr(topup_methods, "_enabled_read", float("-inf"))
     monkeypatch.setattr(stripe_client, "payment_method_configurations", lambda: [app_config, own])
     assert [m["type"] for m in topup_methods.for_country("GB")["local"]] == ["klarna", "afterpay_clearpay"]
     assert [m["type"] for m in topup_methods.for_country("PL")["local"]] == ["klarna", "blik"]
@@ -1158,7 +1158,7 @@ def test_topup_methods_without_dashboard_access_claim_nothing(monkeypatch):
         raise stripe_client.StripeError("The provided key does not have the required permissions", definitive=True)
 
     monkeypatch.setattr(topup_methods, "_enabled", None)
-    monkeypatch.setattr(topup_methods, "_enabled_read", 0.0)
+    monkeypatch.setattr(topup_methods, "_enabled_read", float("-inf"))
     monkeypatch.setattr(stripe_client, "payment_method_configurations", refused)
     pk = topup_methods.for_country("PK")
     assert pk["local"] == [] and not pk["cardsOnly"]

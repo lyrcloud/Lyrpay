@@ -62,7 +62,7 @@ logger = logging.getLogger("lyrpay")
 
 KEEP_FOR = 600
 _enabled: set | None = None
-_enabled_read = 0.0
+_enabled_read = float("-inf")  # never read; not 0.0, as monotonic() counts from boot and can be under KEEP_FOR
 
 
 def enabled() -> set | None:
