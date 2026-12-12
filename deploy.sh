@@ -54,15 +54,24 @@ PHONE_AUTH_URL=${LYRTRIP_API_URL:-$(previous PhoneAuthUrl)}
 [ -n "$STRIPE_PUBLISHABLE_KEY" ] && KEPT+=("StripePublishableKey=$STRIPE_PUBLISHABLE_KEY")
 [ -n "$CARD_TERMS_URL" ] && KEPT+=("CardTermsUrl=$CARD_TERMS_URL")
 
-deploy_stack() {
+deploy_stack() {  # deploy_stack <primary origin> [EnforceOriginHeader, default true]
   sam deploy --stack-name "$STACK" --region "$REGION" --resolve-s3 --capabilities CAPABILITY_IAM \
-    --no-confirm-changeset --no-fail-on-empty-changeset --parameter-overrides "PrimaryOrigin=$1" "${KEPT[@]}"
+    --no-confirm-changeset --no-fail-on-empty-changeset \
+    --parameter-overrides "PrimaryOrigin=$1" "EnforceOriginHeader=${2:-true}" "${KEPT[@]}"
 }
 
 echo "Building API..."
 sam build --template-file template.yaml
 
 ORIGIN=${PRIMARY_ORIGIN:-$(output SiteUrl)}
+# The API refuses requests without CloudFront's origin header. The first time, CloudFront is given the header
+# before the API asks for it: CloudFormation finishes a CloudFront update only once it has reached every edge, so
+# when the second deploy turns the check on, every request already carries it
+if [ "$(previous EnforceOriginHeader)" != "true" ]; then
+  echo "Giving CloudFront the origin header before the API requires it..."
+  deploy_stack "${ORIGIN:-https://app.lyrpay.com}" false
+  ORIGIN=${PRIMARY_ORIGIN:-$(output SiteUrl)}
+fi
 deploy_stack "${ORIGIN:-https://app.lyrpay.com}"
 
 # First deploy: the CloudFront domain only exists now, so sign-in callbacks and payment redirects are pointed at it

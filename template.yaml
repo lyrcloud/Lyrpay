@@ -46,8 +46,15 @@ Parameters:
     Default: lyrsoft/gemini
     Description: Secrets Manager secret holding the Google Gemini API key Lyrbot tries first (shared with the other Lyr sites). Until it exists, Claude answers everything.
 
+  EnforceOriginHeader:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: The API refuses requests that didn't come through CloudFront. deploy.sh passes false once, the first time, so CloudFront sends the header before the API asks for it.
+
 Conditions:
   HasDomain: !Not [!Equals [!Ref CertificateArn, '']]
+  EnforcesOrigin: !Equals [!Ref EnforceOriginHeader, 'true']
 
 Globals:
   Function:
@@ -158,6 +165,16 @@ Resources:
         PasswordLength: 48
         ExcludePunctuation: true
 
+  # CloudFront sends it to the API with every request; the API refuses requests without it (main.py,
+  # only_through_cloudfront), so its public Lambda URL can't be called around CloudFront
+  OriginVerifySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: lyrpay/origin-verify
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -188,6 +205,11 @@ Resources:
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/lyrpay.com'
+      Environment:
+        Variables:
+          ORIGIN_VERIFY: !If [EnforcesOrigin, !Sub '{{resolve:secretsmanager:${OriginVerifySecret}:SecretString}}', '']
+      # Not AWS_IAM with an origin access control: that makes POST callers sign their body, which Stripe, Lithic
+      # and dLocal webhooks can't. The origin header above does the job instead
       FunctionUrlConfig:
         AuthType: NONE
       Events:
@@ -372,6 +394,9 @@ Resources:
             S3OriginConfig: { OriginAccessIdentity: '' }
           - Id: api
             DomainName: !Select [2, !Split ['/', !GetAtt ApiFunctionUrl.FunctionUrl]]
+            OriginCustomHeaders:
+              - HeaderName: X-Lyrpay-Origin
+                HeaderValue: !Sub '{{resolve:secretsmanager:${OriginVerifySecret}:SecretString}}'
             CustomOriginConfig:
               OriginProtocolPolicy: https-only
               OriginSSLProtocols: [TLSv1.2]

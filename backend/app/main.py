@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, lithic_client, merchants, lyrbot, mail, money_routes, pay_requests, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
+from app import admin_ops, btc_rewards, cards, identity, dlocal_client, kyc, ledger, limits, lithic_client, merchants, lyrbot, mail, money_routes, pay_requests, paypal_client, plaid_client, rates, rewards, stocks, stripe_app, stripe_client, topup_methods, wise_client
 from app.auth import User, current_user
 from app.money import exponent, from_minor, parse_amount, quantize
 
@@ -56,9 +56,26 @@ async def stripe_app_cors(request: Request, call_next):
     return response
 
 
+# CloudFront adds this header, holding a generated secret (template.yaml, OriginVerifySecret), to every request it
+# forwards. The Lambda's own URL is public, so without the check anyone could call it directly, around CloudFront
+# and its security headers, and claim any address in CloudFront-Viewer-Address to dodge the per-visitor limits.
+# Unset (local runs, tests, the first half of the deploy that turns it on): not checked.
+ORIGIN_VERIFY = os.getenv("ORIGIN_VERIFY", "")
+ORIGIN_HEADER = "x-lyrpay-origin"
+
+
+@app.middleware("http")
+async def only_through_cloudfront(request: Request, call_next):
+    # Registered last, so it runs first: nothing else sees a request that didn't come through CloudFront
+    if ORIGIN_VERIFY and not secrets.compare_digest(request.headers.get(ORIGIN_HEADER, "").encode(), ORIGIN_VERIFY.encode()):
+        return JSONResponse(status_code=403, content={"detail": "Forbidden."})
+    return await call_next(request)
+
+
 def checked_user(request: Request, user: User = Depends(current_user)) -> User:
     """The signed-in person, refused anything that changes their account while an admin has frozen it (looking is fine)."""
     if request.method not in ("GET", "HEAD", "OPTIONS") and not is_admin(user):
+        limits.change(user.sub)  # first, so a flood is turned away before it reaches the ledger
         profile = ledger.get_item(f"USER#{user.sub}", "PROFILE") or {}
         if profile.get("frozen"):
             raise HTTPException(status_code=423, detail="Your account is on hold, so money can't move right now. "
@@ -180,6 +197,8 @@ async def phone_auth(action: str, request: Request):
     the code (Twilio Verify) and creates the account. Relayed here because that API only takes Lyrtrip's origins."""
     if action not in ("send", "register", "reset"):
         raise HTTPException(status_code=400, detail="Unknown request.")
+    # Open to anyone and it sends texts: capped per visitor and per day (limits.py)
+    await run_in_threadpool(limits.signup, action, visitor_ip(request))
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(
             f"{PHONE_AUTH_URL}/api/auth/phone/{action}",
@@ -231,6 +250,7 @@ def kyc_phone_start(body: KycPhone, user: User = Depends(checked_user)):
     phone = re.sub(r"[\s().-]", "", body.phone or "")
     if not PHONE.match(phone):
         raise ValueError("Enter your mobile number with the country code, like +91 98765 43210.")
+    limits.kyc_text(user.sub)
     return kyc.start_phone(user.sub, phone)
 
 
