@@ -1704,3 +1704,11 @@ body:has(.money-sheet) .lyrbot-toggle { display: none; }
 .money-sheet .speed-choice input { width: 18px; height: 18px; flex: none; margin: 0; }
 .link-method { min-height: 180px; }
 .link-method > div { border-radius: 14px; overflow: hidden; }
+
+/* Send cash abroad: a slim row in the wallet, and the sheet it opens */
+.abroad { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 18px; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+.abroad-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--surface-2); font-size: 1.2rem; }
+.abroad-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.abroad-text .muted { font-size: 0.85rem; }
+.abroad-sheet ul { margin: 0 0 18px; padding-left: 20px; display: grid; gap: 8px; }
+.abroad-sheet a { display: flex; justify-content: center; width: 100%; text-decoration: none; }

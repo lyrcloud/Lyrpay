@@ -10,7 +10,7 @@ import { forgetReferral, pendingReferral } from '../lib/referral';
 import LiveMarkets, { Ticker } from './LiveMarkets';
 import Logo, { GetAppButton, SiteFooter, WalletIcon } from './Logo';
 import { AddBank, AddMoney, CardsAndBanks, Convert, CurrencySelect, LinkMethod, SendMoney, Withdraw } from './MoneyActions';
-import { Activity, Connections, TrackPayment } from './Panels';
+import { Activity, Connections, SendAbroad, TrackPayment } from './Panels';
 import { QrScanner, RequestMoney, RequestPay, scanFromPath, type Scanned } from './Requests';
 import Verify from './Verify';
 
@@ -22,11 +22,11 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
-type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank' | 'card';
+type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank' | 'card' | 'ria';
 const MAIN_ACTIONS: Action[] = ['add', 'withdraw'];
 const MORE_ACTIONS: Action[] = ['send', 'request', 'convert'];
-const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦', card: '💳' };
-const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank', card: 'Add a card' };
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦', card: '💳', ria: '🌍' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank', card: 'Add a card', ria: 'Send cash abroad' };
 // A request or someone's code opened from a QR (lyrpay.com/r/… or /to/…), kept through sign-in by App
 export const SCAN_KEY = 'lyrpay_scan';
 const pendingScan = (): Scanned | null => {
@@ -277,6 +277,12 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
 
             <Verify onNotice={setNotice} />
 
+            <button type="button" className="card abroad" onClick={() => openAction('ria')}>
+              <span className="abroad-icon" aria-hidden="true">{ACTION_ICON.ria}</span>
+              <span className="abroad-text"><strong>Send cash abroad with Ria</strong><span className="muted">On Ria's website, with a Ria account</span></span>
+              <span aria-hidden="true">›</span>
+            </button>
+
             <div className="wallet-row">
               <CardsAndBanks key={linkedCount} onAddCard={() => openAction('card')} onAddBank={() => openAction('bank')} onNotice={setNotice} />
 
@@ -304,6 +310,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} rates={rates.rates} />}
             {action === 'withdraw' && <Withdraw {...inSheet} enabled={cardPayments} />}
             {action === 'card' && <LinkMethod kind="card" onDone={linkedOne} />}
+            {action === 'ria' && <SendAbroad />}
             {action === 'bank' && <AddBank {...inSheet} onNotice={linkedOne} />}
             {action === 'send' && <SendMoney {...inSheet} initialTo={sendTo} onScan={scan} key={sendTo} />}
             {action === 'request' && (
