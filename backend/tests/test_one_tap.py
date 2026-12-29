@@ -146,7 +146,7 @@ def test_limits_send_people_to_stripes_page(as_user, stripe):  # noqa: F811
     assert tap(alice, "100.01").json() == {"status": "checkout"}
     assert tap(alice, "100", key="a" * 20).json()["status"] == "paid"
     assert tap(alice, "100", key="b" * 20).json()["status"] == "paid"
-    assert tap(alice, "1", key="c" * 20).json() == {"status": "checkout"}  # $200 today already
+    assert tap(alice, "10", key="c" * 20).json() == {"status": "checkout"}  # $200 today already
     assert len(stripe.charged) == 2 and balance(alice) == {"USD": "200.00"}
 
 
@@ -165,3 +165,9 @@ def test_bank_linking_needs_stripe_and_the_us(as_user, stripe, monkeypatch):  # 
     alice.patch("/api/me", json={"country": "US"})
     monkeypatch.setattr(topup_methods, "enabled", lambda: set())
     assert alice.get("/api/payment-cards").json()["canLinkBank"] is False
+
+
+def test_one_tap_below_the_minimum_is_refused(as_user, stripe):
+    small = tap(as_user(ALICE), amount="9.99")
+    assert small.status_code == 400 and "$10.00" in small.json()["detail"]
+    assert not stripe.intents

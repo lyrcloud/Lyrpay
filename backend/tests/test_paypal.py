@@ -78,14 +78,14 @@ def test_unknown_paypal_reference_is_refused(as_user, paypal):
 
 def test_currency_paypal_cannot_charge_is_paid_in_dollars(as_user, paypal, monkeypatch):
     client = as_user(ALICE)
-    started = start(client, "1000", "JPY")  # JPY is fine
+    started = start(client, "2000", "JPY")  # JPY is fine
     assert paypal["orders"][started["sessionId"].removeprefix("paypal_")]["currency"] == "JPY"
     monkeypatch.setattr(main.rates, "usd_rates", lambda: {"updated": "today", "rates": {"USD": 1, "EUR": 0.9, "JPY": 150, "NGN": 1500}})
-    started = start(client, "1500", "NGN")
+    started = start(client, "15000", "NGN")
     order = paypal["orders"][started["sessionId"].removeprefix("paypal_")]
-    assert (order["currency"], order["value"]) == ("USD", "1.00")
+    assert (order["currency"], order["value"]) == ("USD", "10.00")
     paypal["approve"](started["sessionId"])
-    assert client.post("/api/topup/confirm", json={"sessionId": started["sessionId"]}).json()["balances"]["NGN"] == "1500.00"
+    assert client.post("/api/topup/confirm", json={"sessionId": started["sessionId"]}).json()["balances"]["NGN"] == "15000.00"
 
 
 def test_held_paypal_payment_is_credited_by_the_sweep(as_user, paypal, monkeypatch):

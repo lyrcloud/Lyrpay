@@ -154,7 +154,7 @@ def health():
 @app.get("/api/config")
 def config():
     return {"cardPayments": bool(stripe_client.secret_key()), "paypal": paypal_client.env() == "live",
-            "wise": wise_client.env() == "live", "fxFeeBps": int(FX_FEE_BPS)}
+            "wise": wise_client.env() == "live", "fxFeeBps": int(FX_FEE_BPS), "topupLeastUsd": str(TOPUP_LEAST_USD)}
 
 
 def visitor_ip(request: Request) -> str:
@@ -486,13 +486,17 @@ class TopUp(BaseModel):
     payWith: str = ""  # with Stripe: the local method chosen (a stripe_local:<type> route), e.g. alipay, wechat_pay, upi
 
 
+# The least a person can add at a time: Lyrpay pays Stripe's fixed fee, which eats into a small card payment.
+# Not for paying a shop (checkout_topup adds only what's missing) or for bank transfers through Wise
+TOPUP_LEAST_USD = max(Decimal(os.getenv("TOPUP_LEAST_USD", "10")), MIN_TOPUP_USD)
+
+
 def topup_order(body, user: User) -> tuple[str, Decimal, str]:
     """The currency, amount and promo code of a top-up, checked."""
     currency = currency_code(body.currency)
     amount = parse_amount(body.amount, currency)
-    # Stripe won't take a payment under $0.50, or its worth in another currency
-    if rewards.usd_value(amount, currency) < MIN_TOPUP_USD:
-        least = (MIN_TOPUP_USD * rates.rate("USD", currency)).quantize(Decimal(1).scaleb(-exponent(currency)), rounding=ROUND_UP)
+    least = (TOPUP_LEAST_USD * rates.rate("USD", currency)).quantize(Decimal(1).scaleb(-exponent(currency)), rounding=ROUND_UP)
+    if amount < least:
         raise ValueError(f"Add at least {money_text(least, currency)}.")
     coupon = ""
     if body.coupon.strip():

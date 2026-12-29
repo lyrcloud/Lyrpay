@@ -46,6 +46,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   const [statement, setStatement] = useState<Statement>({ balances: {}, transactions: [] });
   const [rates, setRates] = useState<{ rates: Record<string, number>; updated: string }>({ rates: {}, updated: '' });
   const [cardPayments, setCardPayments] = useState(false);
+  const [leastTopup, setLeastTopup] = useState(0);
   const [admin, setAdmin] = useState(false);
   // A gift card link (?gift=CODE) opens Rewards with the code filled in
   const [giftCode] = useState(() => new URLSearchParams(location.search).get('gift') ?? '');
@@ -123,7 +124,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   };
 
   useEffect(() => {
-    api.config().then(c => setCardPayments(c.cardPayments)).catch(() => {});
+    api.config().then(c => { setCardPayments(c.cardPayments); setLeastTopup(Number(c.topupLeastUsd) || 0); }).catch(() => {});
     api.me().then(async ({ profile, admin, ...rest }) => {
       setStatement(rest);
       setAdmin(admin);
@@ -307,7 +308,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
           <div className="sheet money-sheet" role="dialog" aria-modal="true" aria-label={ACTION_LABEL[action]} onClick={e => e.stopPropagation()}>
             <button className="sheet-close" onClick={closeAction} aria-label="Close">×</button>
             <h2>{ACTION_LABEL[action]}</h2>
-            {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} rates={rates.rates} />}
+            {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} leastUsd={leastTopup} rates={rates.rates} />}
             {action === 'withdraw' && <Withdraw {...inSheet} enabled={cardPayments} />}
             {action === 'card' && <LinkMethod kind="card" onDone={linkedOne} />}
             {action === 'abroad' && <SendAbroad />}

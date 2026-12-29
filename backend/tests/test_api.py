@@ -904,14 +904,17 @@ def test_crypto_markets_fall_back_to_converted_usd(monkeypatch):
     assert coin["price"] == 15000 and coin["marketCap"] == 150000 and coin["sparkline"] == [15000, 15000]
 
 
-def test_topup_below_stripe_minimum_is_refused(as_user, monkeypatch):
+def test_topup_below_the_minimum_is_refused(as_user, monkeypatch):
     monkeypatch.setattr(stripe_client, "create_checkout", lambda **_: {"id": "cs_test_min", "url": "https://checkout.stripe.com/x"})
     client = as_user(ALICE)
-    small = client.post("/api/topup", json={"amount": "0.25", "currency": "USD"})
-    assert small.status_code == 400 and "$0.50" in small.json()["detail"]
-    assert "75 JPY" in client.post("/api/topup", json={"amount": "74", "currency": "JPY"}).json()["detail"]
+    assert client.get("/api/config").json()["topupLeastUsd"] == "10"
+    small = client.post("/api/topup", json={"amount": "9.99", "currency": "USD"})
+    assert small.status_code == 400 and "$10.00" in small.json()["detail"]
+    # The same worth in another currency: 150 yen to the dollar here
+    assert client.post("/api/topup", json={"amount": "1499", "currency": "JPY"}).status_code == 400
+    assert client.post("/api/topup", json={"amount": "1500", "currency": "JPY"}).status_code == 200
     # The session id lets the mobile app confirm the payment itself
-    assert client.post("/api/topup", json={"amount": "0.50", "currency": "USD"}).json() == {
+    assert client.post("/api/topup", json={"amount": "10", "currency": "USD"}).json() == {
         "url": "https://checkout.stripe.com/x", "sessionId": "cs_test_min",
     }
 
@@ -1278,20 +1281,20 @@ def test_topup_in_a_currency_stripe_refuses_is_paid_in_usd(as_user, monkeypatch)
     monkeypatch.setattr(stripe_client, "create_checkout", create_checkout)
     alice = as_user(ALICE)
     alice.get("/api/me")
-    assert alice.post("/api/topup", json={"amount": "1000", "currency": "XYZ"}).status_code == 200
-    # 1000 XYZ at 300 to the dollar, rounded up to a cent; the wallet is promised the XYZ amount
-    assert calls[-1]["currency"] == "USD" and calls[-1]["amount"] == Decimal("3.34")
-    assert calls[-1]["credit"] == ("XYZ", Decimal("1000.00"))
+    assert alice.post("/api/topup", json={"amount": "10000", "currency": "XYZ"}).status_code == 200
+    # 10000 XYZ at 300 to the dollar, rounded up to a cent; the wallet is promised the XYZ amount
+    assert calls[-1]["currency"] == "USD" and calls[-1]["amount"] == Decimal("33.34")
+    assert calls[-1]["credit"] == ("XYZ", Decimal("10000.00"))
     # Remembered: the next top-up goes straight to US dollars, and the form says so
-    alice.post("/api/topup", json={"amount": "1000", "currency": "XYZ"})
+    alice.post("/api/topup", json={"amount": "10000", "currency": "XYZ"})
     assert [c["currency"] for c in calls] == ["XYZ", "USD", "USD"]
     assert alice.get("/api/topup/methods?currency=xyz").json()["chargedIn"] == "USD"
     assert alice.get("/api/topup/methods?currency=eur").json()["chargedIn"] == "EUR"
 
-    paid = {**paid_session("alice", amount_total=334), "metadata": {"credit_currency": "XYZ", "credit_amount": "1000.00"}}
+    paid = {**paid_session("alice", amount_total=3334), "metadata": {"credit_currency": "XYZ", "credit_amount": "10000.00"}}
     monkeypatch.setattr(stripe_client, "get_checkout", lambda _: paid)
     done = alice.post("/api/topup/confirm", json={"sessionId": "cs_test_xyz"}).json()
-    assert done["credited"] and done["balances"]["XYZ"] == "1000.00"
+    assert done["credited"] and done["balances"]["XYZ"] == "10000.00"
 
 
 def test_other_stripe_errors_are_not_paid_in_usd(as_user, monkeypatch):
