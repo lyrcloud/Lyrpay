@@ -29,7 +29,7 @@ Live: https://lyrpay.com
 - **Only through CloudFront**: CloudFront sends a generated secret (`lyrpay/origin-verify`) in `X-Lyrpay-Origin` with every API request, and the API refuses requests without it, so the Lambda's public URL can't be called directly. `deploy.sh` turns it on in two steps the first time, header first.
 - **Rate limits** (`app/limits.py`, in `lyrpay-rate-limits`): mobile sign-up texts at 5 per visitor per hour and 300 a day site-wide (code checks at 10 per visitor per hour), verification texts at 5 per person per hour, and 120 changing requests (sends, top-ups, withdrawals, ...) per person per hour; the admin isn't limited. A fault in the counter lets requests through.
 
-PayPal, Wise, Western Union, Ria, Robinhood, Kalshi, Gemini, Coinbase and Kraken are listed under Connections as *coming soon*: each needs a partner account and API approval before money can move through it.
+PayPal, Wise, Robinhood, Kalshi, Gemini, Coinbase and Kraken are listed under Connections as *coming soon*: each needs a partner account and API approval before money can move through it. Western Union and Ria need the same; until then their rows only open those companies' own websites.
 
 ## Layout
 

@@ -1713,3 +1713,4 @@ body:has(.money-sheet) .lyrbot-toggle { display: none; }
 .abroad-sheet ul { margin: 0 0 18px; padding-left: 20px; display: grid; gap: 8px; }
 .abroad-sheet a { display: flex; justify-content: center; width: 100%; text-decoration: none; }
 .abroad-links { display: grid; gap: 10px; }
+.providers li > .button { flex: none; color: var(--text); text-decoration: none; }

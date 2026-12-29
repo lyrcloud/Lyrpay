@@ -160,9 +160,10 @@ export function Activity({ transactions, openId = '' }: { transactions: Transact
   );
 }
 
-type Provider = { name: string; kind: string; status: 'live' | 'soon'; key?: 'paypal' | 'wise' };
+type Provider = { name: string; kind: string; status: 'live' | 'soon'; key?: 'paypal' | 'wise'; url?: string };
 
 // What actually moves money today vs. rails that need partner accounts and API approval first.
+// url: no partnership yet, so the row only opens the company's own website
 // key: shown live only while the server has that provider's live keys (/api/config)
 const PROVIDERS: Provider[] = [
   { name: 'Stripe', kind: 'Cards, wallets and local methods in 135+ currencies', status: 'live' },
@@ -171,8 +172,8 @@ const PROVIDERS: Provider[] = [
   { name: 'Web3 wallets', kind: 'MetaMask, Coinbase Wallet and other browser wallets', status: 'live' },
   { name: 'PayPal', kind: 'PayPal and Venmo balances', status: 'soon', key: 'paypal' },
   { name: 'Wise', kind: 'Bank payouts in 40+ currencies', status: 'soon', key: 'wise' },
-  { name: 'Western Union', kind: 'Cash pickup in 200+ countries', status: 'soon' },
-  { name: 'Ria', kind: 'Cash pickup and bank deposits', status: 'soon' },
+  { name: 'Western Union', kind: 'Cash pickup in 200+ countries. Pay on their website, not from your Lyrpay balance.', status: 'soon', url: 'https://www.westernunion.com/' },
+  { name: 'Ria', kind: 'Cash pickup and bank deposits. Pay on their website, not from your Lyrpay balance.', status: 'soon', url: 'https://www.riamoneytransfer.com/' },
   { name: 'Robinhood', kind: 'Stocks and crypto', status: 'soon' },
   { name: 'Kalshi', kind: 'Event contracts', status: 'soon' },
   { name: 'Gemini', kind: 'Crypto exchange', status: 'soon' },
@@ -181,10 +182,7 @@ const PROVIDERS: Provider[] = [
 ];
 
 /** Separate companies, with no partnership yet: this only opens their websites. No Lyrpay money or details go with it. */
-const ABROAD = [
-  { name: 'Ria', url: 'https://www.riamoneytransfer.com/' },
-  { name: 'Western Union', url: 'https://www.westernunion.com/' },
-];
+const ABROAD = PROVIDERS.filter(p => p.url);
 
 export function SendAbroad() {
   return (
@@ -251,7 +249,9 @@ export function Connections() {
           return (
             <li key={p.name}>
               <div><strong>{p.name}</strong><span>{p.kind}</span></div>
-              <span className={`badge ${status}`}>{status === 'live' ? 'Live' : 'Coming soon'}</span>
+              {p.url
+                ? <a className="button small" href={p.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${p.name}'s website`}>Open ↗</a>
+                : <span className={`badge ${status}`}>{status === 'live' ? 'Live' : 'Coming soon'}</span>}
             </li>
           );
         })}
