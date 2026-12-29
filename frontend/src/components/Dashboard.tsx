@@ -9,7 +9,7 @@ import Rewards from './Rewards';
 import { forgetReferral, pendingReferral } from '../lib/referral';
 import LiveMarkets, { Ticker } from './LiveMarkets';
 import Logo, { GetAppButton, SiteFooter, WalletIcon } from './Logo';
-import { AddBank, AddMoney, CardsAndBanks, Convert, CurrencySelect, SendMoney, Withdraw } from './MoneyActions';
+import { AddBank, AddMoney, CardsAndBanks, Convert, CurrencySelect, LinkMethod, SendMoney, Withdraw } from './MoneyActions';
 import { Activity, Connections, TrackPayment } from './Panels';
 import { QrScanner, RequestMoney, RequestPay, scanFromPath, type Scanned } from './Requests';
 import Verify from './Verify';
@@ -22,11 +22,11 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
-type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank';
+type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank' | 'card';
 const MAIN_ACTIONS: Action[] = ['add', 'withdraw'];
 const MORE_ACTIONS: Action[] = ['send', 'request', 'convert'];
-const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦' };
-const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank' };
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦', card: '💳' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank', card: 'Add a card' };
 // A request or someone's code opened from a QR (lyrpay.com/r/… or /to/…), kept through sign-in by App
 export const SCAN_KEY = 'lyrpay_scan';
 const pendingScan = (): Scanned | null => {
@@ -111,6 +111,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   // A receipt's "Track it live" link (lyrpay.com/?track=LP-...) opens that payment's live tracker
   const [trackNumber] = useState(() => new URLSearchParams(location.search).get('track') ?? '');
   const [notice, setNotice] = useState('');
+  const [linkedCount, setLinkedCount] = useState(0); // a new card or bank reloads the list
   const [error, setError] = useState('');
 
   const home = profile?.currency || 'USD';
@@ -154,11 +155,11 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
       if (payouts === 'done') setNotice('Bank details received. Tap Withdraw to use your bank.');
       else setAction('withdraw');
     }
-    // Back from saving a card at Stripe
-    const card = params.get('card');
-    if (card) {
+    // Back from saving a card or linking a bank at Stripe
+    const linked = params.get('linked');
+    if (linked) {
       history.replaceState(null, '', '/');
-      setNotice(card === 'added' ? 'Card saved. Next time, add money without typing it in.' : 'No card was saved.');
+      setNotice(linked === 'card' ? 'Card saved. Add money with one tap.' : linked === 'bank' ? 'Bank linked. You can add money from it now.' : 'Nothing was saved.');
     }
     if (topup) {
       history.replaceState(null, '', '/');
@@ -196,6 +197,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
 
   const shared = { currencies, balances: statement.balances, home, onStatement: setStatement, onNotice: setNotice };
   const inSheet = { ...shared, onNotice: finished };
+  const linkedOne = (text: string) => { setLinkedCount(n => n + 1); finished(text); };
 
   return (
     <div className="shell">
@@ -276,7 +278,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             <Verify onNotice={setNotice} />
 
             <div className="wallet-row">
-              <CardsAndBanks onAddBank={() => openAction('bank')} onNotice={setNotice} />
+              <CardsAndBanks key={linkedCount} onAddCard={() => openAction('card')} onAddBank={() => openAction('bank')} onNotice={setNotice} />
 
               <section className="card activity-card">
                 <h2>Activity</h2>
@@ -301,7 +303,8 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             <h2>{ACTION_LABEL[action]}</h2>
             {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} rates={rates.rates} />}
             {action === 'withdraw' && <Withdraw {...inSheet} enabled={cardPayments} />}
-            {action === 'bank' && <AddBank {...inSheet} />}
+            {action === 'card' && <LinkMethod kind="card" onDone={linkedOne} />}
+            {action === 'bank' && <AddBank {...inSheet} onNotice={linkedOne} />}
             {action === 'send' && <SendMoney {...inSheet} initialTo={sendTo} onScan={scan} key={sendTo} />}
             {action === 'request' && (
               <RequestMoney {...shared} onScan={scan}

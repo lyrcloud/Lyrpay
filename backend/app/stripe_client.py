@@ -142,13 +142,61 @@ def saved_cards(customer: str) -> list[dict]:
              "expMonth": m["card"].get("exp_month"), "expYear": m["card"].get("exp_year")} for m in found]
 
 
-def card_setup(customer: str, user_sub: str, origin: str) -> str:
-    """Stripe's page for saving a card without paying; nothing is charged."""
-    return _request("POST", "/checkout/sessions", {
-        "mode": "setup", "customer": customer, "client_reference_id": user_sub, "payment_method_types[0]": "card",
-        "metadata[user]": user_sub, "metadata[purpose]": "lyrpay_card",
-        "success_url": f"{origin}/?card=added", "cancel_url": f"{origin}/?card=cancelled",
-    })["url"]
+def saved_banks(customer: str) -> list[dict]:
+    found = _request("GET", f"/customers/{customer}/payment_methods", params={"type": "us_bank_account", "limit": 20})["data"]
+    return [{"id": m["id"], "name": m["us_bank_account"].get("bank_name") or "Bank account",
+             "last4": m["us_bank_account"].get("last4", "")} for m in found]
+
+
+# The version whose embedded page Stripe.js "endive" mounts (frontend lib/stripe.ts loads that one)
+EMBEDDED_VERSION = "2026-12-16.endive"
+
+
+def method_setup(customer: str, user_sub: str, origin: str, kind: str = "card", embedded: bool = False) -> dict:
+    """Save a card (or link a US bank, kind="us_bank_account") without paying: {url} of Stripe's page, or, embedded in
+    Lyrpay's own, {clientSecret}. Nothing is charged."""
+    back = "card" if kind == "card" else "bank"
+    data = {
+        "mode": "setup", "customer": customer, "client_reference_id": user_sub, "payment_method_types[0]": kind,
+        "metadata[user]": user_sub, "metadata[purpose]": f"lyrpay_{back}",
+    }
+    if kind == "us_bank_account":
+        data["payment_method_options[us_bank_account][financial_connections][permissions][0]"] = "payment_method"
+    if embedded:
+        session = _request("POST", "/checkout/sessions", {
+            **data, "ui_mode": "embedded_page", "redirect_on_completion": "if_required", "return_url": f"{origin}/?linked={back}",
+        }, version=EMBEDDED_VERSION)
+        return {"clientSecret": session["client_secret"]}
+    return {"url": _request("POST", "/checkout/sessions", {
+        **data, "success_url": f"{origin}/?linked={back}", "cancel_url": f"{origin}/?linked=cancelled"})["url"]}
+
+
+# One tap: a saved card or bank charged without Stripe's page. Made first and confirmed after, so Lyrpay has written the
+# payment down before any money moves (ledger.open_charge) and always finds out how it ended
+
+ONE_TAP = "lyrpay_onetap"
+
+
+def create_saved_payment(*, customer: str, method: str, kind: str, user_sub: str, amount: Decimal, currency: str,
+                         credit: tuple[str, Decimal], coupon: str, key: str) -> dict:
+    data = {
+        "customer": customer, "payment_method": method, "payment_method_types[0]": kind,
+        "amount": stripe_amount(amount, currency), "currency": currency.lower(), "description": "Lyrpay balance top-up",
+        "metadata[user]": user_sub, "metadata[purpose]": ONE_TAP,
+        "metadata[credit_currency]": credit[0], "metadata[credit_amount]": str(credit[1]),
+    }
+    if coupon:
+        data["metadata[coupon]"] = coupon
+    return _request("POST", "/payment_intents", data, idempotency_key=f"lyrpay-onetap-{user_sub}-{key}")
+
+
+def confirm_saved_payment(intent_id: str, return_url: str) -> dict:
+    return _request("POST", f"/payment_intents/{intent_id}/confirm", {"return_url": return_url},
+                    idempotency_key=f"lyrpay-onetap-confirm-{intent_id}")
+
+
+def cancel_payment(intent_id: str) -> dict:
+    return _request("POST", f"/payment_intents/{intent_id}/cancel")
 
 
 def forget_card(card_id: str):
@@ -271,9 +319,13 @@ def reverse_transfer(transfer_id: str, amount: Decimal, currency: str, reference
 
 
 def checkout_charge(session_id: str) -> dict | None:
-    """The card charge behind a paid Checkout session: {id, amount (minor units), currency}, or None (unpaid, no charge)."""
-    session = _request("GET", f"/checkout/sessions/{session_id}", params={"expand[]": "payment_intent.latest_charge"})
-    intent = session.get("payment_intent")
+    """The charge behind a paid Checkout session or one-tap payment (pi_): {id, amount (minor units), currency}, or None
+    (unpaid, no charge)."""
+    if session_id.startswith("pi_"):
+        intent = _request("GET", f"/payment_intents/{session_id}", params={"expand[]": "latest_charge"})
+    else:
+        intent = _request("GET", f"/checkout/sessions/{session_id}",
+                          params={"expand[]": "payment_intent.latest_charge"}).get("payment_intent")
     charge = intent.get("latest_charge") if isinstance(intent, dict) else None
     if not isinstance(charge, dict) or charge.get("status") != "succeeded":
         return None

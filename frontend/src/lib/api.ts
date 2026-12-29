@@ -45,6 +45,11 @@ export type Transaction = {
 
 /** A card the person pays with, saved at Stripe */
 export type PaymentCard = { id: string; brand: string; last4: string; expMonth: number; expYear: number };
+/** Saved cards and linked US banks to add money from. One tap up to oneTapMaxUsd; above it, on Stripe's page */
+export type SavedMethods = {
+  cards: PaymentCard[]; banks: { id: string; name: string; last4: string }[];
+  canLinkBank: boolean; publishableKey: string; oneTapMaxUsd: string;
+};
 
 export type Card = {
   cardId: string; last4: string; brand: string; expMonth: number; expYear: number; currency: string;
@@ -319,9 +324,12 @@ export const api = {
   declineRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/decline`, {}),
   cancelRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/cancel`, {}),
   payCode: () => request<PayCode>('/paycode'),
-  paymentCards: () => request<{ cards: PaymentCard[] }>('/payment-cards'),
-  addPaymentCard: () => post<{ url: string }>('/payment-cards', {}),
-  removePaymentCard: (id: string) => post<{ cards: PaymentCard[] }>(`/payment-cards/${encodeURIComponent(id)}/remove`, {}),
+  paymentCards: () => request<SavedMethods>('/payment-cards'),
+  addPaymentCard: (kind: 'card' | 'bank', embedded: boolean) => post<{ url?: string; clientSecret?: string }>('/payment-cards', { kind, embedded }),
+  // key: one per tap, so a retry after a lost connection never charges twice
+  topupSaved: (body: { amount: string; currency: string; methodId: string; key: string; coupon: string }) =>
+    post<{ status: 'paid' | 'pending' | 'action' | 'checking' } & { url?: string; bonus?: string } & Statement | { status: 'checkout' }>('/topup/saved', body),
+  removePaymentCard: (id: string) => post<SavedMethods>(`/payment-cards/${encodeURIComponent(id)}/remove`, {}),
   payouts: () => request<Payouts>('/payouts'),
   onboardPayouts: () => post<{ url: string }>('/payouts/onboard', {}),
   adminDuplicates: () => request<{ groups: DuplicateGroup[] }>('/admin/duplicates'),

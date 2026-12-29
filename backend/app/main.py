@@ -486,8 +486,8 @@ class TopUp(BaseModel):
     payWith: str = ""  # with Stripe: the local method chosen (a stripe_local:<type> route), e.g. alipay, wechat_pay, upi
 
 
-@app.post("/api/topup")
-def topup(body: TopUp, request: Request, user: User = Depends(checked_user)):
+def topup_order(body, user: User) -> tuple[str, Decimal, str]:
+    """The currency, amount and promo code of a top-up, checked."""
     currency = currency_code(body.currency)
     amount = parse_amount(body.amount, currency)
     # Stripe won't take a payment under $0.50, or its worth in another currency
@@ -497,6 +497,12 @@ def topup(body: TopUp, request: Request, user: User = Depends(checked_user)):
     coupon = ""
     if body.coupon.strip():
         coupon = rewards.coupon_bonus(body.coupon, user.sub, currency, amount)[0]["code"]
+    return currency, amount, coupon
+
+
+@app.post("/api/topup")
+def topup(body: TopUp, request: Request, user: User = Depends(checked_user)):
+    currency, amount, coupon = topup_order(body, user)
     if body.method == "paypal":
         if not paypal_topups(user.email):
             raise ValueError("PayPal isn't switched on yet. Pay by card instead.")
@@ -554,28 +560,159 @@ def payment_customer(user: User) -> str:
 
 # The cards a person pays with (not to be confused with /api/cards, the Lyrpay Visa card)
 
+def bank_links(profile: dict) -> bool:
+    """Whether a US bank can be linked to add money from: only for people in the US, once Stripe has it switched on."""
+    return (profile.get("country") or "").upper() == "US" and "us_bank_account" in (topup_methods.enabled() or set())
+
+
+def saved_methods(profile: dict) -> dict:
+    customer = profile.get("stripeCustomer")
+    linkable = bank_links(profile)
+    return {
+        "cards": stripe_call(stripe_client.saved_cards, customer) if customer else [],
+        "banks": stripe_call(stripe_client.saved_banks, customer) if customer and linkable else [],
+        "canLinkBank": linkable, "publishableKey": cards.PUBLISHABLE_KEY, "oneTapMaxUsd": str(ONE_TAP_MAX_USD),
+    }
+
+
 @app.get("/api/payment-cards")
 def payment_cards(user: User = Depends(checked_user)):
-    customer = ledger.ensure_profile(user).get("stripeCustomer")
-    return {"cards": stripe_call(stripe_client.saved_cards, customer) if customer else []}
+    return saved_methods(ledger.ensure_profile(user))
+
+
+class NewMethod(BaseModel):
+    kind: str = "card"  # or "bank": a US bank account
+    embedded: bool = False  # shown inside Lyrpay rather than on Stripe's page
 
 
 @app.post("/api/payment-cards")
-def add_payment_card(request: Request, user: User = Depends(checked_user)):
-    """Stripe's page to save a card on; nothing is charged."""
+def add_payment_card(request: Request, body: NewMethod | None = None, user: User = Depends(checked_user)):
+    """Save a card or link a US bank with Stripe; nothing is charged."""
+    body = body or NewMethod()
+    if body.kind == "bank" and not bank_links(ledger.ensure_profile(user)):
+        raise HTTPException(status_code=409, detail="Linking a bank to add money isn't available for you yet.")
     customer = stripe_call(payment_customer, user)
-    return {"url": stripe_call(stripe_client.card_setup, customer, user.sub, site_origin(request))}
+    return stripe_call(stripe_client.method_setup, customer, user.sub, site_origin(request),
+                       "us_bank_account" if body.kind == "bank" else "card", body.embedded)
 
 
 @app.post("/api/payment-cards/{card_id}/remove")
 def remove_payment_card(card_id: str, user: User = Depends(checked_user)):
-    customer = ledger.ensure_profile(user).get("stripeCustomer")
-    cards_now = stripe_call(stripe_client.saved_cards, customer) if customer else []
-    # Only a card on this person's own customer can be removed
-    if card_id not in [c["id"] for c in cards_now]:
-        raise HTTPException(status_code=404, detail="That card isn't saved on your account.")
+    found = saved_methods(ledger.ensure_profile(user))
+    # Only a card or bank on this person's own customer can be removed
+    if card_id not in [m["id"] for m in found["cards"] + found["banks"]]:
+        raise HTTPException(status_code=404, detail="That isn't saved on your account.")
     stripe_call(stripe_client.forget_card, card_id)
-    return {"cards": [c for c in cards_now if c["id"] != card_id]}
+    return {**found, **{k: [m for m in found[k] if m["id"] != card_id] for k in ("cards", "banks")}}
+
+
+# One-tap top-ups are kept small, since a stolen sign-in could use them without the card in hand. Past the limits, or
+# with ONE_TAP_MAX_USD=0 to switch it off, the person pays on Stripe's page as before
+ONE_TAP_MAX_USD = Decimal(os.getenv("ONE_TAP_MAX_USD", "100"))
+ONE_TAP_DAY_USD = Decimal(os.getenv("ONE_TAP_DAY_USD", "200"))
+CHARGE_ABANDONED = 3600  # seconds to finish the bank's security check
+
+
+class SavedTopUp(BaseModel):
+    amount: str
+    currency: str
+    methodId: str
+    key: str  # one per tap: sending the same one again never charges again
+    coupon: str = ""
+
+
+@app.post("/api/topup/saved")
+def topup_saved(body: SavedTopUp, request: Request, user: User = Depends(checked_user)):
+    """Add money from a saved card or linked bank in one tap. The answer's status: 'paid' (on the balance), 'pending' (a
+    bank payment on its way), 'action' (the bank wants to check it's them, at url), 'checking' (no answer yet; Lyrpay
+    finds out by itself) or 'checkout' (over the one-tap limit: pay on Stripe's page)."""
+    currency, amount, coupon = topup_order(body, user)
+    if not re.match(r"^[A-Za-z0-9-]{16,64}$", body.key):
+        raise ValueError("Please try again.")
+    profile = ledger.ensure_profile(user)
+    found = saved_methods(profile)
+    kind = next((k for k, group in (("card", "cards"), ("us_bank_account", "banks"))
+                 if body.methodId in [m["id"] for m in found[group]]), "")
+    if not kind:
+        raise HTTPException(status_code=404, detail="That isn't saved on your account.")
+    usd = rewards.usd_value(amount, currency).quantize(Decimal("0.01"), rounding=ROUND_UP)
+    if usd > ONE_TAP_MAX_USD or not ledger.reserve_one_tap(user.sub, usd, ONE_TAP_DAY_USD):
+        return {"status": "checkout"}
+    charge = currency if kind == "card" and stripe_client.chargeable(currency) else "USD"
+    intent = stripe_call(
+        stripe_client.create_saved_payment, customer=profile["stripeCustomer"], method=body.methodId, kind=kind,
+        user_sub=user.sub, amount=converted_charge(amount, currency, charge), currency=charge, credit=(currency, amount),
+        coupon=coupon, key=body.key)
+    ledger.open_charge(intent["id"], user.sub)
+    refused = ""
+    try:
+        intent = stripe_client.confirm_saved_payment(intent["id"], f"{site_origin(request)}/?topup={intent['id']}")
+    except stripe_client.StripeError as error:
+        refused = str(error) if error.definitive else ""
+        try:
+            # What Stripe says about the payment itself decides: a repeated tap is refused though the first one was paid
+            intent = stripe_client.get_payment_intent(intent["id"])
+        except stripe_client.StripeError:
+            return {"status": "checking", **statement(user.sub, is_admin(user))}
+    return charge_answer(user, intent, refused)
+
+
+def charge_answer(user: User, intent: dict, refused: str = "") -> dict:
+    status, credited = settle_charge(user.sub, intent)
+    if status == "failed":
+        raise HTTPException(status_code=402, detail=refused or "The payment didn't go through. Nothing was added.")
+    url = ((intent.get("next_action") or {}).get("redirect_to_url") or {}).get("url", "")
+    if status == "action" and not url:
+        # Stripe wants a check that can't be done from here: give this one up and use its page instead
+        try:
+            stripe_client.cancel_payment(intent["id"])
+            ledger.close_charge(intent["id"], "failed")
+        except stripe_client.StripeError as error:
+            logger.warning("One-tap payment %s couldn't be cancelled: %s", intent["id"], error)
+            status = "checking"
+        else:
+            return {"status": "checkout"}
+    return {"status": status, "url": url, **credited, **statement(user.sub, is_admin(user))}
+
+
+def settle_charge(sub: str, intent: dict) -> tuple[str, dict]:
+    """Record where a one-tap payment has got to: 'paid' (credited, once), 'pending', 'failed', 'action' or 'checking'."""
+    meta, ref = intent.get("metadata") or {}, intent["id"]
+    if meta.get("purpose") != stripe_client.ONE_TAP or meta.get("user") != sub:
+        raise HTTPException(status_code=409, detail="That payment belongs to another account.")
+    currency, amount = meta["credit_currency"], Decimal(meta["credit_amount"])
+    details = {"currency": currency, "amount": money(amount, currency), "bonus": money(Decimal(0), currency), "couponNote": ""}
+    if intent["status"] == "succeeded":
+        done = credit_payment(sub, ref, currency, amount, meta.get("coupon", ""), "Stripe")
+        ledger.close_charge(ref, "paid")
+        return "paid", done
+    if intent["status"] == "processing":
+        # A bank payment takes days: a pending line, credited by check_topup once the money is in
+        ledger.start_topup(sub, ref, currency, amount)
+        ledger.close_charge(ref, "processing")
+        return "pending", details
+    if intent["status"] in ("requires_payment_method", "canceled"):
+        ledger.close_charge(ref, "failed")
+        return "failed", details
+    return ("action" if intent["status"] == "requires_action" else "checking"), details
+
+
+def sweep_charge(charge: dict) -> str:
+    """A one-tap payment nobody came back from: settle it, or cancel one left unfinished for an hour."""
+    ref = charge["pk"].removeprefix("CHARGE#")
+    try:
+        status = settle_charge(charge["sub"], stripe_client.get_payment_intent(ref))[0]
+        if status in ("action", "checking") and (
+                datetime.now(timezone.utc) - datetime.fromisoformat(charge["at"])).total_seconds() > CHARGE_ABANDONED:
+            status = settle_charge(charge["sub"], stripe_client.cancel_payment(ref))[0]
+    except stripe_client.StripeError as error:
+        logger.warning("Checking one-tap payment %s: %s", ref, error)
+        return "pending"
+    return status if status in ("paid", "failed") else "pending"
+
+
+def sweep_charges() -> dict:
+    return sweep("charge", sweep_charge)
 
 
 def start_checkout(user: User, amount: Decimal, currency: str, origin: str, coupon: str, return_path: str = "/",
@@ -1045,6 +1182,11 @@ def topup_confirm(body: TopUpConfirm, user: User = Depends(checked_user)):
         return confirm_paypal(user, body.sessionId)
     if body.sessionId.startswith("dlocal_"):
         return confirm_dlocal(user, body.sessionId)
+    if re.match(r"^pi_[A-Za-z0-9_]+$", body.sessionId):  # back from the bank's check on a one-tap payment
+        answer = charge_answer(user, stripe_call(stripe_client.get_payment_intent, body.sessionId))
+        if answer["status"] in ("paid", "pending"):
+            return {"credited": answer["status"] == "paid", **answer, "pending": answer["status"] == "pending"}
+        raise HTTPException(status_code=409, detail="That payment hasn't completed yet.")
     if not re.match(r"^cs_[A-Za-z0-9_]+$", body.sessionId):
         raise ValueError("That payment link isn't valid.")
     session = stripe_call(stripe_client.get_checkout, body.sessionId)
@@ -1479,7 +1621,7 @@ def transfer_from_topup(tx: dict, account_id: str) -> dict | None:
     needed = stripe_client.stripe_amount(amount, currency)
     topups = [t for t in ledger.transactions(sub, 100)
               if t["kind"] == "topup" and t.get("status", "paid") == "paid" and t["currency"] == currency
-              and str(t.get("reference", "")).startswith("cs_") and t["amount"] >= amount]
+              and str(t.get("reference", "")).startswith(("cs_", "pi_")) and t["amount"] >= amount]
     for topup in topups[:TOPUPS_TO_TRY]:
         try:
             charge = stripe_client.checkout_charge(topup["reference"])
@@ -1617,6 +1759,11 @@ def check_topup(tx: dict) -> str:
     if session_id.startswith("dlocal_"):
         return check_dlocal_topup(sub, tx)
     try:
+        if session_id.startswith("pi_"):
+            status = settle_charge(sub, stripe_client.get_payment_intent(session_id))[0]
+            if status == "failed":
+                ledger.fail_topup(tx)
+            return status if status in ("paid", "failed") else "pending"
         session = stripe_client.get_checkout(session_id)
         if session.get("payment_status") == "paid":
             credit_checkout(sub, session_id, session)
