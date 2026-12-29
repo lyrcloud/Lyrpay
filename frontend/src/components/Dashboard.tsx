@@ -9,7 +9,7 @@ import Rewards from './Rewards';
 import { forgetReferral, pendingReferral } from '../lib/referral';
 import LiveMarkets, { Ticker } from './LiveMarkets';
 import Logo, { GetAppButton, SiteFooter, WalletIcon } from './Logo';
-import { AddMoney, Convert, CurrencySelect, SendMoney, Withdraw } from './MoneyActions';
+import { AddBank, AddMoney, CardsAndBanks, Convert, CurrencySelect, SendMoney, Withdraw } from './MoneyActions';
 import { Activity, Connections, TrackPayment } from './Panels';
 import { QrScanner, RequestMoney, RequestPay, scanFromPath, type Scanned } from './Requests';
 import Verify from './Verify';
@@ -22,10 +22,11 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
-type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw';
-const ACTIONS: Action[] = ['add', 'send', 'request', 'convert', 'withdraw'];
-const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '🏦' };
-const ACTION_LABEL: Record<Action, string> = { add: 'Add', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw' };
+type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank';
+const MAIN_ACTIONS: Action[] = ['add', 'withdraw'];
+const MORE_ACTIONS: Action[] = ['send', 'request', 'convert'];
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank' };
 // A request or someone's code opened from a QR (lyrpay.com/r/… or /to/…), kept through sign-in by App
 export const SCAN_KEY = 'lyrpay_scan';
 const pendingScan = (): Scanned | null => {
@@ -55,7 +56,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
     history.replaceState(null, '', next === 'wallet' ? location.pathname : `#${next}`);
   };
   const [opened] = useState(pendingScan);
-  const [action, setAction] = useState<Action>(opened?.kind === 'payee' ? 'send' : 'add');
+  const [action, setAction] = useState<Action | null>(opened?.kind === 'payee' ? 'send' : null);
   const [scanning, setScanning] = useState(false);
   const [openRequest, setOpenRequest] = useState(opened?.kind === 'request' ? opened.id : '');
   const [sendTo, setSendTo] = useState(opened?.kind === 'payee' ? opened.to : '');
@@ -80,12 +81,30 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
       openAction('send');
     }
   };
-  const actionCard = useRef<HTMLElement>(null);
-  // The balance card's quick buttons open that form and bring it into view when it is off screen (phones)
+  // Each task opens as one sheet over the wallet; focus goes back to the button that opened it
+  const opener = useRef<HTMLElement | null>(null);
   const openAction = (next: Action) => {
+    if (!action) opener.current = document.activeElement as HTMLElement | null;
     setAction(next);
-    const card = actionCard.current;
-    if (card && card.getBoundingClientRect().top > innerHeight * 0.6) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const closeAction = () => {
+    setAction(null);
+    opener.current?.focus();
+  };
+  useEffect(() => {
+    if (!action) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeAction(); };
+    const { overflow } = document.body.style;
+    document.body.style.overflow = 'hidden';
+    addEventListener('keydown', onKey);
+    return () => { document.body.style.overflow = overflow; removeEventListener('keydown', onKey); };
+  }, [action]);
+  const scan = () => { setAction(null); setScanning(true); };
+  // Done: close the sheet and say so at the top of the wallet
+  const finished = (text: string) => {
+    closeAction();
+    setNotice(text);
+    scrollTo({ top: 0, behavior: 'smooth' });
   };
   // A receipt email's "Track it" link (lyrpay.com/?tx=<id>) opens that line's details
   const [openTx] = useState(() => new URLSearchParams(location.search).get('tx') ?? '');
@@ -132,8 +151,14 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
     const payouts = params.get('payouts');
     if (payouts) {
       history.replaceState(null, '', '/');
-      setAction('withdraw');
-      if (payouts === 'done') setNotice('Bank account added.');
+      if (payouts === 'done') setNotice('Bank details received. Tap Withdraw to use your bank.');
+      else setAction('withdraw');
+    }
+    // Back from saving a card at Stripe
+    const card = params.get('card');
+    if (card) {
+      history.replaceState(null, '', '/');
+      setNotice(card === 'added' ? 'Card saved. Next time, add money without typing it in.' : 'No card was saved.');
     }
     if (topup) {
       history.replaceState(null, '', '/');
@@ -170,6 +195,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
   );
 
   const shared = { currencies, balances: statement.balances, home, onStatement: setStatement, onNotice: setNotice };
+  const inSheet = { ...shared, onNotice: finished };
 
   return (
     <div className="shell">
@@ -214,15 +240,22 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
                   </div>
                 </div>
                 <p className="total">{profile ? formatMoney(total, home) : '…'}</p>
-                <div className="quick-actions" role="group" aria-label="Move money">
-                  {ACTIONS.map(a => (
-                    <button key={a} type="button" className={`quick-action${action === a ? ' is-active' : ''}`} aria-pressed={action === a} onClick={() => openAction(a)}>
+                <div className="main-actions" role="group" aria-label="Add or withdraw money">
+                  {MAIN_ACTIONS.map(a => (
+                    <button key={a} type="button" className="main-action" onClick={() => openAction(a)}>
+                      <span aria-hidden="true">{ACTION_ICON[a]}</span>{ACTION_LABEL[a]}
+                    </button>
+                  ))}
+                </div>
+                <div className="quick-actions" role="group" aria-label="More">
+                  {MORE_ACTIONS.map(a => (
+                    <button key={a} type="button" className="quick-action" onClick={() => openAction(a)}>
                       <span className="quick-icon" aria-hidden="true">{ACTION_ICON[a]}</span>
                       <span>{ACTION_LABEL[a]}</span>
                       {a === 'request' && incoming > 0 && <span className="quick-badge" aria-label={`${incoming} waiting`}>{incoming}</span>}
                     </button>
                   ))}
-                  <button type="button" className="quick-action" onClick={() => setScanning(true)}>
+                  <button type="button" className="quick-action" onClick={scan}>
                     <span className="quick-icon" aria-hidden="true">⌗</span>
                     <span>Scan</span>
                   </button>
@@ -243,23 +276,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             <Verify onNotice={setNotice} />
 
             <div className="wallet-row">
-              <section className="card action-card" ref={actionCard}>
-                <div className="tabs" role="tablist">
-                  {ACTIONS.map(a => (
-                    <button key={a} role="tab" aria-selected={action === a} onClick={() => setAction(a)}>
-                      <span aria-hidden="true">{ACTION_ICON[a]}</span>{ACTION_LABEL[a]}
-                    </button>
-                  ))}
-                </div>
-                {action === 'add' && <AddMoney {...shared} cardPayments={cardPayments} />}
-                {action === 'send' && <SendMoney {...shared} initialTo={sendTo} onScan={() => setScanning(true)} key={sendTo} />}
-                {action === 'request' && (
-                  <RequestMoney {...shared} onScan={() => setScanning(true)}
-                    onOpenRequest={id => { setOpenRequest(id); scrollTo({ top: 0, behavior: 'smooth' }); }} />
-                )}
-                {action === 'convert' && <Convert {...shared} />}
-                {action === 'withdraw' && <Withdraw {...shared} enabled={cardPayments} />}
-              </section>
+              <CardsAndBanks onAddBank={() => openAction('bank')} onNotice={setNotice} />
 
               <section className="card activity-card">
                 <h2>Activity</h2>
@@ -277,6 +294,23 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
         {tab === 'admin' && admin && <Admin />}
         {tab === 'connect' && <section className="card"><h2>Connections</h2><Connections /></section>}
       </main>
+      {action && tab === 'wallet' && (
+        <div className="sheet-backdrop" onClick={closeAction}>
+          <div className="sheet money-sheet" role="dialog" aria-modal="true" aria-label={ACTION_LABEL[action]} onClick={e => e.stopPropagation()}>
+            <button className="sheet-close" onClick={closeAction} aria-label="Close">×</button>
+            <h2>{ACTION_LABEL[action]}</h2>
+            {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} rates={rates.rates} />}
+            {action === 'withdraw' && <Withdraw {...inSheet} enabled={cardPayments} />}
+            {action === 'bank' && <AddBank {...inSheet} />}
+            {action === 'send' && <SendMoney {...inSheet} initialTo={sendTo} onScan={scan} key={sendTo} />}
+            {action === 'request' && (
+              <RequestMoney {...shared} onScan={scan}
+                onOpenRequest={id => { closeAction(); setOpenRequest(id); scrollTo({ top: 0, behavior: 'smooth' }); }} />
+            )}
+            {action === 'convert' && <Convert {...inSheet} />}
+          </div>
+        </div>
+      )}
       {scanning && <QrScanner onResult={onScanned} onClose={() => setScanning(false)} />}
       <SiteFooter />
     </div>

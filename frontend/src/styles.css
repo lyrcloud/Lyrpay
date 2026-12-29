@@ -1657,3 +1657,48 @@ p.pill { display: inline-block; margin: 0; }
 .nav-icon { display: inline-flex; align-items: center; }
 .wallet-icon { display: block; flex-shrink: 0; }
 .route-icon .wallet-icon { color: var(--accent); }
+
+/* Simple money screens: two main buttons, one sheet per task, one big amount, one chosen card or bank */
+.main-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.main-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; padding: 12px; border: none; border-radius: 999px;
+  background: #fff; color: #0b1220; font-size: 1.05rem; font-weight: 800; box-shadow: 0 10px 26px rgb(15 23 42 / 0.18); transition: transform 0.15s ease;
+}
+.main-action:hover { transform: translateY(-2px); }
+.main-action:active { transform: scale(0.97); }
+.quick-actions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.money-sheet { width: min(440px, 100%); }
+.money-sheet h2 { margin: 0; padding-right: 40px; font-size: 1.25rem; }
+.money-sheet .form > .button.primary { min-height: 54px; border-radius: 999px; font-size: 1.05rem; }
+.amount-big { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; padding: 8px 0 4px; }
+.amount-big input {
+  width: 100%; padding: 0; border: none; background: none; box-shadow: none; outline: none; text-align: center;
+  font-family: var(--font-display); font-size: 3.6rem; font-weight: 800; line-height: 1.15; letter-spacing: -0.03em; font-variant-numeric: tabular-nums;
+}
+.amount-big:focus-within .amount-currency { box-shadow: 0 0 0 3px var(--ring); }
+.amount-currency { border-radius: 999px; max-width: 100%; }
+.amount-currency select { width: auto; max-width: 100%; border-radius: 999px; padding-block: 8px; font-size: 0.9rem; }
+.amount-code { display: block; padding: 6px 14px; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-weight: 700; }
+.amount-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.amount-chips button { min-height: 44px; padding: 8px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font-weight: 700; }
+.amount-chips button[aria-pressed='true'] { border-color: var(--accent); background: var(--info-bg); color: var(--accent); }
+.picked, .linked li { display: flex; align-items: center; gap: 12px; }
+.picked { width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface-2); }
+.picked-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--info-bg); font-size: 1.2rem; }
+.picked-main { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.picked-main strong { overflow-wrap: anywhere; }
+.picked-main .muted { font-size: 0.82rem; }
+.picked .link, .linked .link { min-height: 44px; padding-inline: 6px; }
+.money-sheet > .picked { margin-bottom: 2px; }
+.money-sheet .routes { grid-template-columns: 1fr; width: 100%; }
+.hint.center { width: 100%; text-align: center; }
+.linked { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.linked-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.linked-actions .button { min-height: 48px; }
+.danger-link { color: var(--negative); }
+.sheet.money-sheet { background: var(--surface); }
+body:has(.money-sheet) .lyrbot-toggle { display: none; }
+.other-way { min-height: 44px; align-self: center; }
+.money-sheet .speed-choice { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.money-sheet .speed-choice label { display: flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; border: none; }
+.money-sheet .speed-choice input { width: 18px; height: 18px; flex: none; margin: 0; }

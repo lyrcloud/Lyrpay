@@ -43,6 +43,9 @@ export type Transaction = {
   batch?: boolean;
 };
 
+/** A card the person pays with, saved at Stripe */
+export type PaymentCard = { id: string; brand: string; last4: string; expMonth: number; expYear: number };
+
 export type Card = {
   cardId: string; last4: string; brand: string; expMonth: number; expYear: number; currency: string;
   status: 'active' | 'inactive' | 'canceled'; created: string; name: string;
@@ -316,6 +319,9 @@ export const api = {
   declineRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/decline`, {}),
   cancelRequest: (id: string) => post<{ request: PayRequest }>(`/requests/${encodeURIComponent(id)}/cancel`, {}),
   payCode: () => request<PayCode>('/paycode'),
+  paymentCards: () => request<{ cards: PaymentCard[] }>('/payment-cards'),
+  addPaymentCard: () => post<{ url: string }>('/payment-cards', {}),
+  removePaymentCard: (id: string) => post<{ cards: PaymentCard[] }>(`/payment-cards/${encodeURIComponent(id)}/remove`, {}),
   payouts: () => request<Payouts>('/payouts'),
   onboardPayouts: () => post<{ url: string }>('/payouts/onboard', {}),
   adminDuplicates: () => request<{ groups: DuplicateGroup[] }>('/admin/duplicates'),

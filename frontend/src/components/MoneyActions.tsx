@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type Payouts, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
+import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type PaymentCard, type Payouts, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
 import { useCopy } from './Rewards';
-import { countryName, currencyName, formatMoney } from '../lib/format';
+import { currencyName, formatMoney } from '../lib/format';
 import { WalletIcon } from './Logo';
 
 type Props = {
@@ -39,6 +39,54 @@ function useAction() {
   };
   return { busy, error, run };
 }
+
+/** One big amount, with a few taps instead of typing */
+function AmountField({ value, onChange, currency, chips = [], required = true, children }: {
+  value: string; onChange: (value: string) => void; currency: string;
+  chips?: { label: string; value: string }[]; required?: boolean; children?: React.ReactNode;
+}) {
+  return (
+    <div className="amount-big">
+      <input inputMode="decimal" placeholder="0" required={required} value={value} autoFocus autoComplete="off"
+        onChange={e => onChange(e.target.value.replace(',', '.').replace(/[^\d.]/g, ''))}
+        aria-label={`Amount in ${currency}`} style={{ fontSize: value.length > 9 ? '2rem' : undefined }} />
+      <div className="amount-currency">{children ?? <span className="amount-code">{currency}</span>}</div>
+      {chips.length > 0 && (
+        <div className="amount-chips">
+          {chips.map(c => (
+            <button key={c.label} type="button" aria-pressed={value === c.value} onClick={() => onChange(c.value)}>{c.label}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Suggested top-ups worth about $10, $25, $50 and $100, as round numbers in the currency */
+function suggestions(currency: string, perUsd: number) {
+  if (!perUsd) return [];
+  const round = [10, 25, 50, 100].map(usd => {
+    const target = usd * perUsd;
+    const power = 10 ** Math.floor(Math.log10(target));
+    const step = [1, 2, 2.5, 5, 10].reduce((best, s) => (Math.abs(s * power - target) < Math.abs(best * power - target) ? s : best));
+    return step * power;
+  });
+  return [...new Set(round)].filter(n => n >= 1 && Number.isInteger(n)).map(n => ({
+    value: String(n),
+    label: new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(n),
+  }));
+}
+
+/** Part or all of what's held, cut (never rounded up) to the currency's smallest unit */
+function shares(held: number, currency: string) {
+  if (!(held > 0)) return [];
+  const digits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  const cut = (n: number) => (Math.floor(Number((n * 10 ** digits).toFixed(4))) / 10 ** digits).toFixed(digits);
+  return [{ label: '25%', value: cut(held / 4) }, { label: '50%', value: cut(held / 2) }, { label: 'All', value: cut(held) }]
+    .filter(s => Number(s.value) > 0);
+}
+
+export const cardName = (card: PaymentCard) => `${card.brand[0]?.toUpperCase()}${card.brand.slice(1)} •••• ${card.last4}`;
 
 const ICON: Record<MoneyRoute['kind'], React.ReactNode> = { bank: '🏦', card: '💳', wallet: <WalletIcon size={20} />, local: '📱', crypto: '🪙', paylater: '🗓️' };
 const routeKey = (r: MoneyRoute) => `${r.id}|${r.currency}`;
@@ -79,6 +127,27 @@ function RouteList({ routes, chosen, onChoose, label }: {
   );
 }
 
+/** The chosen way on one line; "Change" opens the full list */
+function RoutePicker({ routes, route, chosen, onChoose, label, note }: {
+  routes: MoneyRoute[]; route: MoneyRoute | null; chosen: string; onChoose: (key: string) => void; label: string; note?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  if (open || !route) {
+    return <RouteList routes={routes} chosen={chosen} onChoose={key => { onChoose(key); setOpen(false); }} label={label} />;
+  }
+  return (
+    <div className="picked">
+      <span className="picked-icon" aria-hidden="true">{ICON[route.kind] ?? '•'}</span>
+      <span className="picked-main">
+        <span className="muted">{label}</span>
+        <strong>{route.title}</strong>
+        <span className="muted">{note || `${route.speed} · ${route.fee}`}</span>
+      </span>
+      {routes.length > 1 && <button type="button" className="link" onClick={() => setOpen(true)}>Change</button>}
+    </div>
+  );
+}
+
 /** Ranked ways for the person, fetched a moment after the currency or amount stops changing */
 function useRoutes(direction: 'add' | 'withdraw', currency: string, amount: string, home: string) {
   const [routes, setRoutes] = useState<MoneyRoutes | null>(null);
@@ -107,14 +176,17 @@ function localMethod(route: MoneyRoute) {
   return route.id.startsWith('stripe_local:') ? route.id.slice('stripe_local:'.length) : '';
 }
 
-function continueText(route: MoneyRoute | null, busy: boolean) {
+function continueText(route: MoneyRoute | null, busy: boolean, sum: string) {
   if (!route) return 'Continue';
   if (route.id === 'wise_bank') return 'Show bank details';
   const where = route.id === 'card' ? 'card payment' : route.id === 'paypal' ? 'PayPal' : route.id === 'dlocal' ? 'dLocal' : route.title;
-  return busy ? `Opening ${where}…` : `Continue to ${where}`;
+  return busy ? `Opening ${where}…` : sum ? `Add ${sum}` : 'Add money';
 }
 
-export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice }: Props & { cardPayments: boolean }) {
+export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice, rates }: Props & {
+  cardPayments: boolean; rates: Record<string, number>;
+}) {
+  const [cards, setCards] = useState<PaymentCard[]>([]);
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(home);
   const [promo, setPromo] = useState('');
@@ -124,6 +196,7 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
   const { busy, error, run } = useAction();
   const { routes, chosen, setChosen, route } = useRoutes('add', currency, amount, home);
   useEffect(() => setCurrency(home), [home]);
+  useEffect(() => { api.paymentCards().then(r => setCards(r.cards)).catch(() => {}); }, []);
   const byBank = route?.id === 'wise_bank';
 
   // Shows the bonus a promo code adds, a moment after typing stops
@@ -153,22 +226,18 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
       onStatement={onStatement} onNotice={onNotice} />;
   }
 
-  const from = routes?.country ? countryName(routes.country) : '';
   const converted = route && !byBank && route.currency && route.currency !== currency;
   return (
     <form className="form" onSubmit={submit}>
-      <div className="amount-row">
-        <input inputMode="decimal" placeholder="0.00" required={!byBank} value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
+      <AmountField value={amount} onChange={setAmount} currency={currency} required={!byBank}
+        chips={suggestions(currency, rates[currency] && rates.USD ? rates[currency] / rates.USD : 0)}>
         <CurrencySelect value={currency} onChange={setCurrency} options={currencies} />
-      </div>
+      </AmountField>
       {routes === null ? (
         <p className="empty">Finding the best ways to pay…</p>
       ) : routes.routes.length ? (
-        <>
-          <p className="hint">{from ? `Best ways to add money from ${from}` : 'Ways to add money'}, sorted for you.
-            {!routes.country && ' Choose your country at the top of your wallet for local options.'}</p>
-          <RouteList routes={routes.routes} chosen={chosen} onChoose={setChosen} label="Add money with" />
-        </>
+        <RoutePicker routes={routes.routes} route={route} chosen={chosen} onChoose={setChosen} label="Pay with"
+          note={route?.id === 'card' && cards.length ? `${cardName(cards[0])}${cards.length > 1 ? ` and ${cards.length - 1} more` : ''} saved` : ''} />
       ) : (
         <p className="empty">{cardPayments ? 'No way to add money is open right now. Try again soon.' : 'Card payments are being switched on. Check back soon.'}</p>
       )}
@@ -184,7 +253,7 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
         <button type="button" className="link align-start" onClick={() => setPromoOpen(true)}>Have a promo code?</button>
       ))}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy || !route}>{continueText(route, busy)}</button>
+      <button className="button primary" disabled={busy || !route}>{continueText(route, busy, Number(amount) ? formatMoney(amount, currency) : '')}</button>
     </form>
   );
 }
@@ -523,41 +592,50 @@ function WiseWithdraw({ balances, onStatement, onNotice, wise, onWise, start }: 
     <form className="form" onSubmit={submit}>
       {testMode}
       {convertFirst}
-      <div className="amount-row">
-        <input inputMode="decimal" placeholder="0.00" required value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
-        {picker}
+      <AmountField value={amount} onChange={setAmount} currency={currency} chips={shares(Number(balances[currency] ?? 0), currency)}>{picker}</AmountField>
+      <p className="hint center">{formatMoney(balances[currency] ?? 0, currency)} available</p>
+      <div className="picked">
+        <span className="picked-icon" aria-hidden="true">🏦</span>
+        <span className="picked-main"><span className="muted">To</span><strong>{account}</strong><span className="muted">Through Wise, usually 1–2 business days</span></span>
+        <button type="button" className="link" disabled={busy} onClick={() => setEditing(true)}>Change</button>
       </div>
-      <p className="hint">Available: {formatMoney(balances[currency] ?? 0, currency)}. To {account}, through Wise.</p>
       {quote && <p className={quote.ok ? 'hint' : 'error'}>{quote.text}</p>}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : 'Withdraw'}</button>
-      <button type="button" className="link" disabled={busy} onClick={() => setEditing(true)}>Change {currency} bank account</button>
+      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : Number(amount) ? `Withdraw ${formatMoney(amount, currency)}` : 'Withdraw'}</button>
     </form>
   );
 }
 
 export function Withdraw(props: Props & { enabled: boolean }) {
   const [payouts, setPayouts] = useState<Payouts | null>(null);
+  const [failed, setFailed] = useState('');
+  const [picking, setPicking] = useState(false);
   // Ranked for the balance the person holds most of, so the first suggestion is one they can use now
   const held = Object.keys(props.balances).filter(c => Number(props.balances[c]) > 0)
     .sort((a, b) => Number(props.balances[b]) - Number(props.balances[a]));
   const { routes, chosen, setChosen, route } = useRoutes('withdraw', held[0] ?? props.home, '', props.home);
 
   useEffect(() => {
-    api.payouts().then(setPayouts).catch(() => setPayouts(null));
+    api.payouts().then(setPayouts).catch(err => setFailed(err.message));
   }, [props.enabled]);
 
-  const wise = payouts?.wise;
+  if (failed) return <p className="error" role="alert">{failed}</p>;
+  // Wait for both, so the form never changes under someone already typing
+  if (!payouts || !routes) return <p className="empty">Loading…</p>;
+
+  const wise = payouts.wise;
   if (!wise) return <MainWithdraw {...props} payouts={payouts} setPayouts={setPayouts} />;
-  const list = routes?.routes ?? [];
+  const list = routes.routes;
   const viaWise = route ? route.id === 'wise_payout' : true;
   return (
     <>
-      {list.length > 1 && <RouteList routes={list} chosen={chosen} onChoose={setChosen} label="Withdraw with" />}
       {viaWise
         ? <WiseWithdraw key={route?.currency ?? ''} {...props} wise={wise} start={route?.currency}
             onWise={info => setPayouts({ ...payouts, wise: info })} />
         : <MainWithdraw {...props} payouts={payouts} setPayouts={setPayouts} />}
+      {list.length > 1 && (picking
+        ? <RouteList routes={list} chosen={chosen} onChoose={key => { setChosen(key); setPicking(false); }} label="Withdraw with" />
+        : <button type="button" className="link other-way" onClick={() => setPicking(true)}>Withdraw another way</button>)}
     </>
   );
 }
@@ -631,16 +709,19 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
   return (
     <form className="form" onSubmit={submit}>
       {testMode}
-      <div className="amount-row">
-        <input inputMode="decimal" placeholder="0.00" required value={amount} onChange={e => setAmount(e.target.value)} aria-label="Amount" />
-        <select value={currency} disabled aria-label="Currency"><option>{currency} · {currencyName(currency)}</option></select>
-      </div>
-      <p className="hint">
-        Available: {formatMoney(balances[currency] ?? 0, currency)}. Withdrawals are paid in {currency}; convert other
-        currencies first. {plaid
-          ? `Sent to ${payouts.bank} by bank transfer (ACH) in 1–2 business days.`
-          : fast ? '' : 'Stripe pays out to your bank in about 2 business days.'}
+      <AmountField value={amount} onChange={setAmount} currency={currency} chips={shares(Number(balances[currency] ?? 0), currency)} />
+      <p className="hint center">
+        {formatMoney(balances[currency] ?? 0, currency)} available
+        {!(Number(balances[currency]) > 0) && `. This bank is paid in ${currency}; convert other currencies first.`}
       </p>
+      <div className="picked">
+        <span className="picked-icon" aria-hidden="true">🏦</span>
+        <span className="picked-main">
+          <span className="muted">To</span><strong>{payouts.bank || 'Your bank account'}</strong>
+          <span className="muted">{fast ? 'Within minutes' : plaid ? '1–2 business days' : 'About 2 business days'}</span>
+        </span>
+        <button type="button" className="link" disabled={busy} onClick={setUp}>Change</button>
+      </div>
       {payouts.instant && (
         <div className="speed-choice" role="radiogroup" aria-label="Withdrawal speed">
           <label><input type="radio" name="speed" checked={!instant} onChange={() => setInstant(false)} />
@@ -654,8 +735,92 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
           minutes. If Stripe can't pay it instantly, it goes by standard payout and no fee is taken.</p>
       )}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : fast ? 'Withdraw instantly' : 'Withdraw'}</button>
-      <button type="button" className="link" disabled={busy} onClick={setUp}>Change bank account</button>
+      <button className="button primary" disabled={busy}>{busy ? 'Withdrawing…' : `Withdraw ${value ? formatMoney(value, currency) : ''}${fast ? ' instantly' : ''}`}</button>
     </form>
+  );
+}
+
+/** Add a bank account to withdraw to: Stripe's page when it pays the home currency, otherwise Wise's form for it */
+export function AddBank({ home, currencies, onNotice }: Pick<Props, 'home' | 'currencies' | 'onNotice'>) {
+  const [payouts, setPayouts] = useState<Payouts | null>(null);
+  const [failed, setFailed] = useState('');
+  const [currency, setCurrency] = useState(home);
+  const [byWise, setByWise] = useState(false);
+  const { busy, error, run } = useAction();
+  useEffect(() => { api.payouts().then(setPayouts).catch(err => setFailed(err.message)); }, []);
+  const open = run(async () => { location.href = (await api.onboardPayouts()).url; });
+  if (failed) return <p className="error" role="alert">{failed}</p>;
+  if (!payouts) return <p className="empty">Loading…</p>;
+  const main = payouts.status !== 'unavailable';
+  if (!main && !payouts.wise) return <p className="empty">Bank withdrawals are coming soon.</p>;
+  if (main && !byWise && (payouts.currency === home || !payouts.wise)) {
+    return (
+      <form className="form" onSubmit={open}>
+        <p>{payouts.provider === 'plaid' ? 'Plaid connects your bank' : 'Stripe checks who you are and keeps your bank details'}. It takes a few minutes, once.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="button primary" disabled={busy}>{busy ? 'Opening…' : 'Continue'}</button>
+        {payouts.wise && <button type="button" className="link" onClick={() => setByWise(true)}>My bank is in another country</button>}
+      </form>
+    );
+  }
+  return (
+    <div className="form">
+      <label>Paid in<CurrencySelect value={currency} onChange={setCurrency} options={currencies} label="Bank account currency" /></label>
+      <WiseBankForm currency={currency} onSaved={() => onNotice(`${currency} bank account saved. You can withdraw to it now.`)} />
+      {currency !== 'USD' && <p className="hint">Not offered for {currency}? Choose USD: most banks can receive it from abroad.</p>}
+    </div>
+  );
+}
+
+/** The cards and banks a person has saved, with one place to add or remove them */
+export function CardsAndBanks({ onAddBank, onNotice }: { onAddBank: () => void; onNotice: (text: string) => void }) {
+  const [cards, setCards] = useState<PaymentCard[] | null>(null);
+  const [payouts, setPayouts] = useState<Payouts | null>(null);
+  const [problem, setProblem] = useState('');
+  const [removing, setRemoving] = useState('');
+  const { busy, error, run } = useAction();
+  useEffect(() => {
+    api.paymentCards().then(r => setCards(r.cards)).catch(() => { setCards([]); setProblem("Your saved cards couldn't be loaded. Try again soon."); });
+    api.payouts().then(setPayouts).catch(() => {});
+  }, []);
+  const addCard = run(async () => { location.href = (await api.addPaymentCard()).url; });
+  const remove = (id: string) => run(async () => {
+    setCards((await api.removePaymentCard(id)).cards);
+    setRemoving('');
+    onNotice('Card removed.');
+  });
+  const banks = [
+    ...(payouts?.status === 'ready' ? [{ key: 'main', name: payouts.bank || 'Your bank account', detail: `Paid in ${payouts.currency}` }] : []),
+    ...Object.entries(payouts?.wise?.accounts ?? {}).map(([code, label]) => ({ key: code, name: label, detail: `Paid in ${code}` })),
+  ];
+  return (
+    <section className="card linked-card">
+      <h2>Cards & banks</h2>
+      <ul className="linked">
+        {cards === null && <li className="muted">Loading…</li>}
+        {cards?.map(c => (
+          <li key={c.id}>
+            <span className="picked-icon" aria-hidden="true">💳</span>
+            <span className="picked-main"><strong>{cardName(c)}</strong>
+              <span className="muted">Expires {String(c.expMonth).padStart(2, '0')}/{String(c.expYear).slice(-2)}</span></span>
+            {removing === c.id
+              ? <button type="button" className="link danger-link" disabled={busy} onClick={remove(c.id)}>Confirm remove</button>
+              : <button type="button" className="link" aria-label={`Remove ${cardName(c)}`} onClick={() => setRemoving(c.id)}>Remove</button>}
+          </li>
+        ))}
+        {banks.map(b => (
+          <li key={b.key}>
+            <span className="picked-icon" aria-hidden="true">🏦</span>
+            <span className="picked-main"><strong>{b.name}</strong><span className="muted">{b.detail}</span></span>
+          </li>
+        ))}
+        {cards?.length === 0 && !banks.length && !problem && <li className="muted">Save a card to add money, and a bank to withdraw to.</li>}
+      </ul>
+      {(error || problem) && <p className="error" role="alert">{error || problem}</p>}
+      <div className="linked-actions">
+        <button type="button" className="button" disabled={busy} onClick={addCard}>＋ Add card</button>
+        <button type="button" className="button" onClick={onAddBank}>＋ Add bank</button>
+      </div>
+    </section>
   );
 }
