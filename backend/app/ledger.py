@@ -257,6 +257,41 @@ def start_topup(sub: str, session_id: str, currency: str, amount: Decimal, count
         pass
 
 
+# One-tap payments being made: CHARGE#<payment intent>, on the pending index (queue "charge") until Lyrpay knows how
+# they ended. Its sort key isn't TX#, so it never shows on a statement or sends a receipt
+
+def open_charge(intent_id: str, sub: str):
+    """Written before the card or bank is charged; once per payment."""
+    try:
+        _transact([_put({"pk": f"CHARGE#{intent_id}", "sk": "CHARGE", "sub": sub, "at": _now(), "status": "pending",
+                         "queue": "charge"}, "attribute_not_exists(pk)")], AlreadyApplied())
+    except AlreadyApplied:
+        pass  # the same tap sent twice
+
+
+def close_charge(intent_id: str, status: str):
+    table().update_item(
+        Key={"pk": f"CHARGE#{intent_id}", "sk": "CHARGE"}, UpdateExpression="SET #s = :s REMOVE queue",
+        ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":s": status},
+    )
+
+
+def reserve_one_tap(sub: str, usd: Decimal, most: Decimal) -> bool:
+    """Count an amount toward the person's one-tap limit for today (UTC), in one step so taps at the same moment can't
+    pass it together. False, counting nothing, when it would go over. Declined cards count too, against card testing."""
+    try:
+        table().update_item(
+            Key={"pk": f"ONETAP#{sub}", "sk": _now()[:10]}, UpdateExpression="ADD usd :usd",
+            ConditionExpression="attribute_not_exists(usd) OR usd <= :room",
+            ExpressionAttributeValues={":usd": usd, ":room": most - usd},
+        )
+        return True
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+
+
 def save_paypal_order(order_id: str, **fields):
     """What a PayPal order was opened for (whose, what it credits, what it charges), read back when it's paid."""
     _transact([_put({"pk": f"PAYPAL#{order_id}", "sk": "ORDER", "at": _now(), **fields}, "attribute_not_exists(pk)")],

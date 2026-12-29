@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type PaymentCard, type Payouts, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, api, type BankDetails, type MoneyRoute, type MoneyRoutes, type PaymentCard, type Payouts, type SavedMethods, type Statement, type TopUpMethod, type WiseAccountType, type WiseInfo } from '../lib/api';
+import { embedStripePage } from '../lib/stripe';
 import { useCopy } from './Rewards';
 import { currencyName, formatMoney } from '../lib/format';
 import { WalletIcon } from './Logo';
@@ -128,8 +129,8 @@ function RouteList({ routes, chosen, onChoose, label }: {
 }
 
 /** The chosen way on one line; "Change" opens the full list */
-function RoutePicker({ routes, route, chosen, onChoose, label, note }: {
-  routes: MoneyRoute[]; route: MoneyRoute | null; chosen: string; onChoose: (key: string) => void; label: string; note?: string;
+function RoutePicker({ routes, route, chosen, onChoose, label }: {
+  routes: MoneyRoute[]; route: MoneyRoute | null; chosen: string; onChoose: (key: string) => void; label: string;
 }) {
   const [open, setOpen] = useState(false);
   if (open || !route) {
@@ -141,7 +142,7 @@ function RoutePicker({ routes, route, chosen, onChoose, label, note }: {
       <span className="picked-main">
         <span className="muted">{label}</span>
         <strong>{route.title}</strong>
-        <span className="muted">{note || `${route.speed} · ${route.fee}`}</span>
+        <span className="muted">{`${route.speed} · ${route.fee}`}</span>
       </span>
       {routes.length > 1 && <button type="button" className="link" onClick={() => setOpen(true)}>Change</button>}
     </div>
@@ -167,6 +168,19 @@ function useRoutes(direction: 'add' | 'withdraw', currency: string, amount: stri
   return { routes, chosen, setChosen, route };
 }
 
+const SAVED = 'saved:';
+
+/** Saved cards and linked banks as ways to pay, ahead of the rest */
+function savedRoutes(saved: SavedMethods): MoneyRoute[] {
+  const way = { provider: 'Saved', score: 0, why: '' };
+  return [
+    ...saved.cards.map(c => ({ ...way, id: SAVED + c.id, title: cardName(c), kind: 'card' as const, speed: 'Instant',
+      fee: 'No Lyrpay fee', currency: '', detail: 'One tap, no typing.' })),
+    ...saved.banks.map(b => ({ ...way, id: SAVED + b.id, title: `${b.name} •••• ${b.last4}`, kind: 'bank' as const, speed: 'About 4 business days',
+      fee: 'No Lyrpay fee', currency: 'USD', detail: 'Taken from your bank account; added once it arrives.' })),
+  ];
+}
+
 function checkoutMethod(route: MoneyRoute): TopUpMethod {
   return route.id === 'paypal' ? 'paypal' : route.id === 'dlocal' ? 'dlocal' : 'stripe';
 }
@@ -180,13 +194,16 @@ function continueText(route: MoneyRoute | null, busy: boolean, sum: string) {
   if (!route) return 'Continue';
   if (route.id === 'wise_bank') return 'Show bank details';
   const where = route.id === 'card' ? 'card payment' : route.id === 'paypal' ? 'PayPal' : route.id === 'dlocal' ? 'dLocal' : route.title;
+  if (busy && route.id.startsWith(SAVED)) return 'Adding…';
   return busy ? `Opening ${where}…` : sum ? `Add ${sum}` : 'Add money';
 }
 
 export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice, rates }: Props & {
   cardPayments: boolean; rates: Record<string, number>;
 }) {
-  const [cards, setCards] = useState<PaymentCard[]>([]);
+  const [saved, setSaved] = useState<MoneyRoute[] | null>(null);
+  const [picked, setPicked] = useState('');
+  const tapKey = useRef('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState(home);
   const [promo, setPromo] = useState('');
@@ -194,9 +211,14 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
   const [bonus, setBonus] = useState<{ text: string; ok: boolean } | null>(null);
   const [bank, setBank] = useState(false);
   const { busy, error, run } = useAction();
-  const { routes, chosen, setChosen, route } = useRoutes('add', currency, amount, home);
+  const { routes: found } = useRoutes('add', currency, amount, home);
+  const routes = found && saved && { ...found, routes: [...saved, ...found.routes] };
+  const route = routes?.routes.find(r => routeKey(r) === picked) ?? routes?.routes[0] ?? null;
+  const chosen = route ? routeKey(route) : '';
   useEffect(() => setCurrency(home), [home]);
-  useEffect(() => { api.paymentCards().then(r => setCards(r.cards)).catch(() => {}); }, []);
+  useEffect(() => { api.paymentCards().then(r => setSaved(savedRoutes(r))).catch(() => setSaved([])); }, []);
+  // A different payment gets its own key; the same one tried again keeps it, so it can't be charged twice
+  useEffect(() => { tapKey.current = ''; }, [amount, currency, chosen, promo]);
   const byBank = route?.id === 'wise_bank';
 
   // Shows the bonus a promo code adds, a moment after typing stops
@@ -217,7 +239,34 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
       setBank(true);
       return;
     }
-    const { url } = await api.topup(amount, currency, bonus?.ok ? promo : '', checkoutMethod(route), localMethod(route));
+    const coupon = bonus?.ok ? promo : '';
+    if (route.id.startsWith(SAVED)) {
+      tapKey.current ||= crypto.randomUUID();
+      let result;
+      try {
+        result = await api.topupSaved({ amount, currency, methodId: route.id.slice(SAVED.length), key: tapKey.current, coupon });
+      } catch (err) {
+        // Answered and refused: the next tap is a new payment. No answer: the same one is asked about again
+        if (err instanceof ApiError && err.status < 500) tapKey.current = '';
+        throw err;
+      }
+      tapKey.current = '';
+      if (result.status === 'action' && result.url) {
+        location.href = result.url;
+        return;
+      }
+      if (result.status !== 'checkout') {
+        onStatement({ balances: result.balances, transactions: result.transactions });
+        const sum = formatMoney(amount, currency);
+        onNotice(result.status === 'paid'
+          ? `${sum} added to your balance${Number(result.bonus) > 0 ? ` plus a ${formatMoney(result.bonus!, currency)} promo bonus 🎉` : ''}.`
+          : result.status === 'pending'
+            ? `${sum} is on its way from your bank, usually within 4 business days.`
+            : `We're still confirming your ${sum} payment. Please don't pay again: it shows here by itself once it's done.`);
+        return;
+      }
+    }
+    const { url } = await api.topup(amount, currency, coupon, checkoutMethod(route), localMethod(route));
     location.href = url;
   });
 
@@ -233,11 +282,10 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
         chips={suggestions(currency, rates[currency] && rates.USD ? rates[currency] / rates.USD : 0)}>
         <CurrencySelect value={currency} onChange={setCurrency} options={currencies} />
       </AmountField>
-      {routes === null ? (
+      {!routes ? (
         <p className="empty">Finding the best ways to pay…</p>
       ) : routes.routes.length ? (
-        <RoutePicker routes={routes.routes} route={route} chosen={chosen} onChoose={setChosen} label="Pay with"
-          note={route?.id === 'card' && cards.length ? `${cardName(cards[0])}${cards.length > 1 ? ` and ${cards.length - 1} more` : ''} saved` : ''} />
+        <RoutePicker routes={routes.routes} route={route} chosen={chosen} onChoose={setPicked} label="Pay with" />
       ) : (
         <p className="empty">{cardPayments ? 'No way to add money is open right now. Try again soon.' : 'Card payments are being switched on. Check back soon.'}</p>
       )}
@@ -740,8 +788,67 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
   );
 }
 
+/** Stripe's form for a card or a US bank, inside Lyrpay; on Stripe's own page when it can't be shown here */
+export function LinkMethod({ kind, onDone }: { kind: 'card' | 'bank'; onDone: (text: string) => void }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const done = useRef(onDone);
+  done.current = onDone;
+  const [state, setState] = useState<'loading' | 'shown' | 'leaving'>('loading');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let gone = false;
+    let page: { destroy(): void } | null = null;
+    (async () => {
+      try {
+        const { publishableKey } = await api.paymentCards();
+        const embedded = await embedStripePage(publishableKey,
+          async () => (await api.addPaymentCard(kind, true)).clientSecret ?? '',
+          () => done.current(kind === 'card' ? 'Card saved. Add money with one tap.' : 'Bank linked. You can add money from it now.'));
+        if (gone || !frame.current) return embedded.destroy();
+        page = embedded;
+        embedded.mount(frame.current);
+        setState('shown');
+      } catch {
+        if (gone) return;
+        setState('leaving');
+        try {
+          const { url } = await api.addPaymentCard(kind, false);
+          if (!gone && url) location.href = url;
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      }
+    })();
+    return () => { gone = true; page?.destroy(); };
+  }, [kind]);
+  return (
+    <div className="link-method">
+      <p className="hint">Nothing is charged. Stripe keeps the details; Lyrpay never sees the full number.</p>
+      {error ? <p className="error" role="alert">{error}</p> : state !== 'shown' && <p className="empty">{state === 'loading' ? 'Loading…' : 'Opening Stripe…'}</p>}
+      <div ref={frame} />
+    </div>
+  );
+}
+
+/** Add a bank: to take money from (US, linked at Stripe) or to withdraw to */
+export function AddBank(props: Pick<Props, 'home' | 'currencies' | 'onNotice'>) {
+  const [canLink, setCanLink] = useState<boolean | null>(null);
+  const [use, setUse] = useState<'' | 'add' | 'withdraw'>('');
+  useEffect(() => { api.paymentCards().then(r => setCanLink(r.canLinkBank)).catch(() => setCanLink(false)); }, []);
+  if (canLink === null) return <p className="empty">Loading…</p>;
+  if (use === 'add') return <LinkMethod kind="bank" onDone={props.onNotice} />;
+  if (use === 'withdraw' || !canLink) return <PayoutBank {...props} />;
+  return (
+    <div className="form">
+      <p>What will you use it for?</p>
+      <button type="button" className="button" onClick={() => setUse('add')}>＋ Add money from it</button>
+      <button type="button" className="button" onClick={() => setUse('withdraw')}>↓ Withdraw to it</button>
+    </div>
+  );
+}
+
 /** Add a bank account to withdraw to: Stripe's page when it pays the home currency, otherwise Wise's form for it */
-export function AddBank({ home, currencies, onNotice }: Pick<Props, 'home' | 'currencies' | 'onNotice'>) {
+function PayoutBank({ home, currencies, onNotice }: Pick<Props, 'home' | 'currencies' | 'onNotice'>) {
   const [payouts, setPayouts] = useState<Payouts | null>(null);
   const [failed, setFailed] = useState('');
   const [currency, setCurrency] = useState(home);
@@ -773,39 +880,41 @@ export function AddBank({ home, currencies, onNotice }: Pick<Props, 'home' | 'cu
 }
 
 /** The cards and banks a person has saved, with one place to add or remove them */
-export function CardsAndBanks({ onAddBank, onNotice }: { onAddBank: () => void; onNotice: (text: string) => void }) {
-  const [cards, setCards] = useState<PaymentCard[] | null>(null);
+export function CardsAndBanks({ onAddCard, onAddBank, onNotice }: { onAddCard: () => void; onAddBank: () => void; onNotice: (text: string) => void }) {
+  const [saved, setSaved] = useState<Pick<SavedMethods, 'cards' | 'banks'> | null>(null);
   const [payouts, setPayouts] = useState<Payouts | null>(null);
   const [problem, setProblem] = useState('');
   const [removing, setRemoving] = useState('');
   const { busy, error, run } = useAction();
   useEffect(() => {
-    api.paymentCards().then(r => setCards(r.cards)).catch(() => { setCards([]); setProblem("Your saved cards couldn't be loaded. Try again soon."); });
+    api.paymentCards().then(setSaved).catch(() => { setSaved({ cards: [], banks: [] }); setProblem("Your saved cards couldn't be loaded. Try again soon."); });
     api.payouts().then(setPayouts).catch(() => {});
   }, []);
-  const addCard = run(async () => { location.href = (await api.addPaymentCard()).url; });
   const remove = (id: string) => run(async () => {
-    setCards((await api.removePaymentCard(id)).cards);
+    setSaved(await api.removePaymentCard(id));
     setRemoving('');
-    onNotice('Card removed.');
+    onNotice('Removed.');
   });
+  const methods = saved && [
+    ...saved.cards.map(c => ({ id: c.id, icon: '💳', name: cardName(c), detail: `Expires ${String(c.expMonth).padStart(2, '0')}/${String(c.expYear).slice(-2)}` })),
+    ...saved.banks.map(b => ({ id: b.id, icon: '🏦', name: `${b.name} •••• ${b.last4}`, detail: 'Add money from it' })),
+  ];
   const banks = [
-    ...(payouts?.status === 'ready' ? [{ key: 'main', name: payouts.bank || 'Your bank account', detail: `Paid in ${payouts.currency}` }] : []),
-    ...Object.entries(payouts?.wise?.accounts ?? {}).map(([code, label]) => ({ key: code, name: label, detail: `Paid in ${code}` })),
+    ...(payouts?.status === 'ready' ? [{ key: 'main', name: payouts.bank || 'Your bank account', detail: `Withdraw to it in ${payouts.currency}` }] : []),
+    ...Object.entries(payouts?.wise?.accounts ?? {}).map(([code, label]) => ({ key: code, name: label, detail: `Withdraw to it in ${code}` })),
   ];
   return (
     <section className="card linked-card">
       <h2>Cards & banks</h2>
       <ul className="linked">
-        {cards === null && <li className="muted">Loading…</li>}
-        {cards?.map(c => (
-          <li key={c.id}>
-            <span className="picked-icon" aria-hidden="true">💳</span>
-            <span className="picked-main"><strong>{cardName(c)}</strong>
-              <span className="muted">Expires {String(c.expMonth).padStart(2, '0')}/{String(c.expYear).slice(-2)}</span></span>
-            {removing === c.id
-              ? <button type="button" className="link danger-link" disabled={busy} onClick={remove(c.id)}>Confirm remove</button>
-              : <button type="button" className="link" aria-label={`Remove ${cardName(c)}`} onClick={() => setRemoving(c.id)}>Remove</button>}
+        {!methods && <li className="muted">Loading…</li>}
+        {methods?.map(m => (
+          <li key={m.id}>
+            <span className="picked-icon" aria-hidden="true">{m.icon}</span>
+            <span className="picked-main"><strong>{m.name}</strong><span className="muted">{m.detail}</span></span>
+            {removing === m.id
+              ? <button type="button" className="link danger-link" disabled={busy} onClick={remove(m.id)}>Confirm remove</button>
+              : <button type="button" className="link" aria-label={`Remove ${m.name}`} onClick={() => setRemoving(m.id)}>Remove</button>}
           </li>
         ))}
         {banks.map(b => (
@@ -814,11 +923,11 @@ export function CardsAndBanks({ onAddBank, onNotice }: { onAddBank: () => void; 
             <span className="picked-main"><strong>{b.name}</strong><span className="muted">{b.detail}</span></span>
           </li>
         ))}
-        {cards?.length === 0 && !banks.length && !problem && <li className="muted">Save a card to add money, and a bank to withdraw to.</li>}
+        {methods?.length === 0 && !banks.length && !problem && <li className="muted">Save a card to add money, and a bank to withdraw to.</li>}
       </ul>
       {(error || problem) && <p className="error" role="alert">{error || problem}</p>}
       <div className="linked-actions">
-        <button type="button" className="button" disabled={busy} onClick={addCard}>＋ Add card</button>
+        <button type="button" className="button" onClick={onAddCard}>＋ Add card</button>
         <button type="button" className="button" onClick={onAddBank}>＋ Add bank</button>
       </div>
     </section>

@@ -1702,3 +1702,5 @@ body:has(.money-sheet) .lyrbot-toggle { display: none; }
 .money-sheet .speed-choice { width: 100%; display: flex; flex-direction: column; gap: 4px; }
 .money-sheet .speed-choice label { display: flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; border: none; }
 .money-sheet .speed-choice input { width: 18px; height: 18px; flex: none; margin: 0; }
+.link-method { min-height: 180px; }
+.link-method > div { border-radius: 14px; overflow: hidden; }
