@@ -252,6 +252,55 @@ def find_transfer(account_id: str, reference: str) -> dict | None:
     return next((t for t in transfers if t.get("metadata", {}).get("lyrpay_tx") == reference), None)
 
 
+def get_transfer(transfer_id: str) -> dict:
+    return _request("GET", f"/transfers/{transfer_id}")
+
+
+def take_back_transfer(transfer_id: str, reference: str) -> dict:
+    """Bring what's left of a transfer back to the platform, after the bank refused the payout: Stripe returns a refused
+    payout to the connected account, not to Lyrpay."""
+    return _request("POST", f"/transfers/{transfer_id}/reversals", {"metadata[lyrpay_tx]": reference},
+                    idempotency_key=f"lyrpay-withdraw-back-{reference}")
+
+
+def payout_outcome(transfer: dict, payout_id: str = "") -> str:
+    """Whether a withdrawal's transfer has reached the person's bank: 'paid', 'failed' (the bank refused it) or 'moving'.
+    payout_id: the instant payout made for it, if any. Otherwise it's the automatic payout that includes the transfer."""
+    account = transfer["destination"]
+    if payout_id:
+        status = _request("GET", f"/payouts/{payout_id}", account=account)["status"]
+        if status in ("paid", "failed"):
+            return status
+        if status != "canceled":
+            return "moving"
+    # Newest first. A cancelled payout went nowhere: its money waits for the next one
+    payouts = [p for p in _request("GET", "/payouts", params={"created[gte]": transfer["created"], "limit": 100},
+                                   account=account)["data"] if p["status"] != "canceled"]
+    found = ""
+    for payout in payouts:
+        if not payout.get("automatic"):
+            continue  # Stripe lists what a payout includes only for automatic ones
+        lines = _request("GET", "/balance_transactions", params={"payout": payout["id"], "limit": 100}, account=account)["data"]
+        if any(line.get("source") == transfer["destination_payment"] for line in lines):
+            found = payout["status"]
+            break
+    if found == "paid":
+        return "paid"
+    if found in ("", "failed"):
+        # Paid out by hand from Stripe's page, or sent again after a refusal: it has arrived once every payout since is
+        # paid and nothing is left on the connected account
+        since = []
+        for payout in payouts:
+            if payout["status"] == "failed":
+                break
+            since.append(payout["status"])
+        if since and all(status == "paid" for status in since):
+            balance = _request("GET", "/balance", account=account)
+            if not any(b["amount"] > 0 for b in balance.get("available", []) + balance.get("pending", [])):
+                return "paid"
+    return "failed" if found == "failed" else "moving"
+
+
 # Cards: Stripe Issuing makes Visa cards that spend from the Lyrpay balance (cards.py). It must be switched on for the
 # Stripe account first (Stripe reviews the business), and cardholders live in the platform's country.
 

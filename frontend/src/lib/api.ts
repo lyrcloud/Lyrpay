@@ -32,7 +32,7 @@ export type Transaction = {
   currency: string;
   amount: string;
   status?: 'pending' | 'paid' | 'failed';
-  waiting?: 'funds';
+  waiting?: 'funds' | 'bank';
   sent?: boolean;
   rail?: string;
   counterparty?: string;
@@ -344,7 +344,7 @@ export const api = {
   // speed 'instant': paid out in minutes for a fee. instant in the answer: 'sent', 'standard' (couldn't go instantly,
   // so no fee was taken) or ''
   withdraw: (amount: string, currency = '', rail = '', speed = '') =>
-    post<{ withdrawn: string; currency: string; status: 'paid' | 'pending'; instant?: '' | 'sent' | 'standard'; fee?: string } & Statement>(
+    post<{ withdrawn: string; currency: string; status: 'paid' | 'pending'; sent?: boolean; instant?: '' | 'sent' | 'standard'; fee?: string } & Statement>(
       '/withdraw', { amount, currency, rail, speed }),
   wiseRequirements: (currency: string, details?: unknown) =>
     post<{ currency: string; types: WiseAccountType[] }>('/wise/requirements', { currency, details: details ?? {} }),

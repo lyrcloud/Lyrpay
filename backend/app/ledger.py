@@ -356,15 +356,17 @@ def note_transfer(tx: dict, transfer_id: str):
 CHECK_LOCK_SECONDS = int(os.getenv("CHECK_LOCK_SECONDS", "20"))
 
 
-def claim_check(tx: dict) -> bool:
-    """Take the right to ask the provider about this pending line now; False if another check began moments ago."""
+def claim_check(tx: dict, seconds: int | None = None) -> bool:
+    """Take the right to ask the provider about this pending line now; False if another check began moments ago
+    (seconds, CHECK_LOCK_SECONDS unless given)."""
+    seconds = CHECK_LOCK_SECONDS if seconds is None else seconds
     now = datetime.now(timezone.utc)
     try:
         table().update_item(
             Key={"pk": tx["pk"], "sk": tx["sk"]}, UpdateExpression="SET checking = :now",
             ConditionExpression="attribute_not_exists(checking) OR checking <= :cutoff",
             ExpressionAttributeValues={":now": now.isoformat(timespec="milliseconds"),
-                                       ":cutoff": (now - timedelta(seconds=CHECK_LOCK_SECONDS)).isoformat(timespec="milliseconds")},
+                                       ":cutoff": (now - timedelta(seconds=seconds)).isoformat(timespec="milliseconds")},
         )
         return True
     except ClientError as error:
@@ -381,6 +383,17 @@ def note_attempt(tx: dict):
     table().update_item(
         Key={"pk": tx["pk"], "sk": tx["sk"]}, UpdateExpression="SET attempt = :a, waiting = :w",
         ExpressionAttributeValues={":a": tx["attempt"], ":w": "funds"},
+    )
+
+
+def note_bank_refused(tx: dict):
+    """The bank refused the payout and the money isn't back with Lyrpay yet (the tracker shows it)."""
+    if tx.get("waiting") == "bank":
+        return
+    tx["waiting"] = "bank"
+    table().update_item(
+        Key={"pk": tx["pk"], "sk": tx["sk"]}, UpdateExpression="SET waiting = :w", ConditionExpression="#s = :pending",
+        ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":w": "bank", ":pending": "pending"},
     )
 
 

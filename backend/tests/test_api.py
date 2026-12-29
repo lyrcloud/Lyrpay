@@ -46,6 +46,7 @@ def aws(monkeypatch):
             BillingMode="PAY_PER_REQUEST",
         )
         monkeypatch.setattr(ledger, "_table", None)
+        monkeypatch.setattr(main, "PAYOUT_CHECK_SECONDS", 0)
         monkeypatch.setattr(ledger, "CHECK_LOCK_SECONDS", 0)  # tests ask again at once; the lock has its own test
         monkeypatch.setattr(mail, "send", lambda *args, **kwargs: None)
         monkeypatch.setattr(rates, "usd_rates", lambda: {"updated": "today", "rates": {"USD": 1, "EUR": 0.9, "JPY": 150}})
@@ -142,6 +143,8 @@ def payouts_ready(monkeypatch):
     monkeypatch.setattr(stripe_client, "onboarding_link", lambda account, origin: f"https://connect.stripe.com/{account}")
     monkeypatch.setattr(stripe_client, "find_transfer", lambda account, reference: None)
     monkeypatch.setattr(stripe_client, "instant_destination", lambda account, currency: None)  # no instant bank
+    monkeypatch.setattr(stripe_client, "get_transfer", lambda transfer: {"id": transfer, "reversed": False})
+    monkeypatch.setattr(stripe_client, "payout_outcome", lambda transfer, payout="": "moving")  # not in the bank yet
 
 
 def test_instant_withdrawal_pays_in_minutes_less_the_fee(as_user, payouts_ready, monkeypatch):
@@ -215,7 +218,9 @@ def test_withdraw_after_onboarding(as_user, payouts_ready, monkeypatch):
                                                  "instant": False, "instantFeeBps": 100}
     result = client.post("/api/withdraw", json={"amount": "10"}).json()
     assert result["balances"] == {"USD": "40.00"}
-    assert result["transactions"][0]["status"] == "paid"
+    # On the person's Stripe account, not in their bank yet
+    assert (result["status"], result["sent"]) == ("pending", True)
+    assert (result["transactions"][0]["status"], result["transactions"][0]["sent"]) == ("pending", True)
     assert sent == [("acct_1", Decimal("10"), "USD", result["transactions"][0]["id"], 0)]
     assert client.post("/api/withdraw", json={"amount": "40.01"}).status_code == 409
 
@@ -262,12 +267,12 @@ def test_withdrawal_waits_while_stripe_is_short_of_funds(as_user, payouts_ready,
     client = as_user(ALICE)
     assert client.get("/api/track/LP-0000-0000-0000-0000").status_code == 404
 
-    # Once Stripe's funds clear, the next try (with a fresh key) pays it, and it no longer waits
+    # Once Stripe's funds clear, the next try (with a fresh key) sends it, and it no longer waits
     monkeypatch.setattr(stripe_client, "transfer_to", lambda *args: tries.append(args[4]) or {"id": "tr_later"})
     response = client.get(f"/api/track/{number}")
     assert response.status_code == 200, response.text
     tracked = response.json()["tx"]
-    assert tracked["status"] == "paid" and "waiting" not in tracked
+    assert (tracked["status"], tracked["sent"]) == ("pending", True) and "waiting" not in tracked
     assert client.get("/api/me").json()["balances"] == {"USD": "40.00"}
     assert tries == [0, 1, 2, 3, 4]
 
@@ -293,7 +298,7 @@ def test_unanswered_withdrawal_is_settled_later(as_user, payouts_ready, monkeypa
     monkeypatch.setattr(stripe_client, "find_transfer", lambda account, reference: {"id": "tr_found"} if reference == tx_id else None)
     monkeypatch.setattr(stripe_client, "transfer_to", lambda *args: sent.append(args) or {"id": "tr_new"})
     me = client.get("/api/me").json()
-    assert me["transactions"][0]["status"] == "paid" and me["transactions"][0]["sent"] is True
+    assert me["transactions"][0]["status"] == "pending" and me["transactions"][0]["sent"] is True
     assert sent == [] and me["balances"] == {"USD": "40.00"}
 
 
@@ -307,7 +312,7 @@ def test_unanswered_withdrawal_is_retried_when_stripe_has_none(as_user, payouts_
 
     monkeypatch.setattr(ledger, "pending", lambda sub, kind, older_than_seconds=60: original(sub, kind, 0))
     monkeypatch.setattr(stripe_client, "transfer_to", lambda *_: {"id": "tr_retry"})
-    assert client.get("/api/me").json()["transactions"][0]["status"] == "paid"
+    assert client.get("/api/me").json()["transactions"][0]["sent"] is True
 
 
 
@@ -323,11 +328,106 @@ def test_sweep_settles_withdrawals_for_people_who_never_return(as_user, payouts_
     monkeypatch.setattr(ledger, "all_pending", lambda queue, older_than_seconds=60: original_all(queue, 0))
     assert main.sweep_withdrawals()["pending"] == 1  # Stripe still not answering: left alone
     monkeypatch.setattr(stripe_client, "transfer_to", lambda *_: {"id": "tr_sweep"})
+    assert main.sweep_withdrawals()["pending"] == 1  # sent, not in the bank yet
+    monkeypatch.setattr(stripe_client, "payout_outcome", lambda transfer, payout="": "paid")
     assert main.sweep_withdrawals()["paid"] == 1
     assert main.sweep_withdrawals()["paid"] == 0  # settled ones leave the index
     tx = ledger.transactions("alice")[0]
     assert tx["status"] == "paid" and "queue" not in tx
 
+
+
+@pytest.fixture
+def sent_withdrawal(as_user, payouts_ready, monkeypatch):
+    """Alice's $10 of $50, already transferred to her Stripe account (tr_sent). Any second transfer fails the test."""
+    made = []
+    monkeypatch.setattr(stripe_client, "transfer_to", lambda *args: made.append(args) or {"id": "tr_sent"})
+    monkeypatch.setattr(ledger, "all_pending", lambda queue, older_than_seconds=60: original_all(queue, 0))
+    client = as_user(ALICE)
+    client.post("/api/topup/confirm", json={"sessionId": "cs_test_po"})
+    client.patch("/api/me", json={"country": "US"})
+    client.post("/api/payouts/onboard")
+    client.post("/api/withdraw", json={"amount": "10"})
+    yield client
+    assert len(made) == 1
+
+
+def test_withdrawal_is_paid_only_once_the_bank_has_it(sent_withdrawal, monkeypatch):
+    assert main.sweep_withdrawals()["pending"] == 1
+    line = sent_withdrawal.get("/api/me").json()["transactions"][0]
+    assert (line["status"], line["sent"]) == ("pending", True)
+    monkeypatch.setattr(stripe_client, "payout_outcome", lambda transfer, payout="": "paid")
+    assert main.sweep_withdrawals()["paid"] == 1
+    me = sent_withdrawal.get("/api/me").json()
+    assert me["transactions"][0]["status"] == "paid" and me["balances"] == {"USD": "40.00"}
+
+
+def test_refused_payout_returns_to_the_balance_only_once_taken_back(sent_withdrawal, monkeypatch):
+    monkeypatch.setattr(stripe_client, "payout_outcome", lambda transfer, payout="": "failed")
+
+    def refuse(*_):
+        raise stripe_client.StripeError("Insufficient funds on the connected account.", definitive=True)
+    monkeypatch.setattr(stripe_client, "take_back_transfer", refuse)
+    assert main.sweep_withdrawals()["pending"] == 1
+    me = sent_withdrawal.get("/api/me").json()
+    assert me["balances"] == {"USD": "40.00"}  # Lyrpay hasn't got it back, so it isn't credited
+    assert (me["transactions"][0]["status"], me["transactions"][0]["waiting"]) == ("pending", "bank")
+
+    back = []
+    monkeypatch.setattr(stripe_client, "take_back_transfer", lambda *args: back.append(args) or {"id": "trr_1"})
+    assert main.sweep_withdrawals()["failed"] == 1
+    assert main.sweep_withdrawals()["failed"] == 0
+    me = sent_withdrawal.get("/api/me").json()
+    assert me["balances"] == {"USD": "50.00"} and me["transactions"][0]["status"] == "failed"
+    assert [b[0] for b in back] == ["tr_sent"]
+
+
+def test_transfer_already_taken_back_is_credited_without_a_second_reversal(sent_withdrawal, monkeypatch):
+    monkeypatch.setattr(stripe_client, "get_transfer", lambda transfer: {"id": transfer, "reversed": True})
+    monkeypatch.setattr(stripe_client, "take_back_transfer", lambda *_: pytest.fail("taken back twice"))
+    assert main.sweep_withdrawals()["failed"] == 1
+    assert sent_withdrawal.get("/api/me").json()["balances"] == {"USD": "50.00"}
+
+
+def test_unanswered_payout_check_leaves_the_withdrawal_alone(sent_withdrawal, monkeypatch):
+    def no_answer(*_):
+        raise stripe_client.StripeError("Stripe didn't answer in time.", definitive=False)
+    monkeypatch.setattr(stripe_client, "payout_outcome", no_answer)
+    assert main.sweep_withdrawals()["pending"] == 1
+    monkeypatch.setattr(main, "PAYOUT_CHECK_SECONDS", 600)
+    monkeypatch.setattr(stripe_client, "get_transfer", lambda _: pytest.fail("asked again too soon"))
+    assert main.sweep_withdrawals()["pending"] == 1
+
+
+@pytest.mark.parametrize("payouts, inside, balance, instant, expected", [
+    ([], {}, 1000, "", "moving"),                                                      # still on the Stripe account
+    ([("po_1", "in_transit", True)], {"po_1": "py_1"}, 0, "", "moving"),
+    ([("po_1", "paid", True)], {"po_1": "py_1"}, 700, "", "paid"),
+    ([("po_1", "paid", True)], {"po_1": "py_other"}, 1000, "", "moving"),              # someone else's money moved
+    ([("po_1", "failed", True)], {"po_1": "py_1"}, 1000, "", "failed"),
+    ([("po_2", "paid", True), ("po_1", "failed", True)], {"po_1": "py_1"}, 0, "", "paid"),  # sent again, and arrived
+    ([("po_2", "paid", False)], {}, 0, "", "paid"),                                    # paid out by hand
+    ([("po_2", "paid", False)], {}, 1000, "", "moving"),
+    ([("po_1", "canceled", True)], {"po_1": "py_1"}, 1000, "", "moving"),
+    ([], {}, 0, "paid", "paid"),
+    ([], {}, 0, "failed", "failed"),
+    ([], {}, 0, "pending", "moving"),
+])
+def test_payout_outcome(monkeypatch, payouts, inside, balance, instant, expected):
+    def request(method, path, data=None, params=None, account=None, **_):
+        assert (method, account) == ("GET", "acct_1")
+        if path == "/payouts/po_instant":
+            return {"status": instant}
+        if path == "/payouts":
+            assert params["created[gte]"] == 100
+            return {"data": [{"id": i, "status": s, "automatic": a} for i, s, a in payouts]}
+        if path == "/balance_transactions":
+            return {"data": [{"source": inside.get(params["payout"])}]}
+        assert path == "/balance"
+        return {"available": [{"amount": balance, "currency": "usd"}], "pending": []}
+    monkeypatch.setattr(stripe_client, "_request", request)
+    transfer = {"destination": "acct_1", "destination_payment": "py_1", "created": 100}
+    assert stripe_client.payout_outcome(transfer, "po_instant" if instant else "") == expected
 
 
 def bank_session(sub, intent="pi_bank"):
@@ -1286,7 +1386,7 @@ def test_short_stripe_balance_sends_at_once_from_the_persons_top_up(as_user, pay
     client.patch("/api/me", json={"country": "US"})
     client.post("/api/payouts/onboard")
     result = client.post("/api/withdraw", json={"amount": "10"}).json()
-    assert result["status"] == "paid" and made == [(Decimal("10"), "ch_big")]
+    assert result["status"] == "pending" and made == [(Decimal("10"), "ch_big")]
     line = client.get("/api/me").json()["transactions"][0]
     # The person sees it was handed over, never the provider or its reference
     assert line["sent"] is True and "reference" not in line and "rail" not in line
