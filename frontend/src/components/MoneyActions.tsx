@@ -63,13 +63,13 @@ function AmountField({ value, onChange, currency, chips = [], required = true, c
   );
 }
 
-/** Suggested top-ups worth about $10, $25, $50 and $100, as round numbers in the currency */
-function suggestions(currency: string, perUsd: number) {
+/** Suggested top-ups worth about $10, $25, $50 and $100, as round numbers in the currency, none under the least allowed */
+function suggestions(currency: string, perUsd: number, least: number) {
   if (!perUsd) return [];
   const round = [10, 25, 50, 100].map(usd => {
     const target = usd * perUsd;
     const power = 10 ** Math.floor(Math.log10(target));
-    const step = [1, 2, 2.5, 5, 10].reduce((best, s) => (Math.abs(s * power - target) < Math.abs(best * power - target) ? s : best));
+    const step = [1, 2, 2.5, 5, 10].filter(s => s === 10 || s * power >= least).reduce((best, s) => (Math.abs(s * power - target) < Math.abs(best * power - target) ? s : best));
     return step * power;
   });
   return [...new Set(round)].filter(n => n >= 1 && Number.isInteger(n)).map(n => ({
@@ -198,8 +198,8 @@ function continueText(route: MoneyRoute | null, busy: boolean, sum: string) {
   return busy ? `Opening ${where}…` : sum ? `Add ${sum}` : 'Add money';
 }
 
-export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice, rates }: Props & {
-  cardPayments: boolean; rates: Record<string, number>;
+export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice, rates, leastUsd }: Props & {
+  cardPayments: boolean; leastUsd: number; rates: Record<string, number>;
 }) {
   const [saved, setSaved] = useState<MoneyRoute[] | null>(null);
   const [picked, setPicked] = useState('');
@@ -275,11 +275,15 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
       onStatement={onStatement} onNotice={onNotice} />;
   }
 
+  const perUsd = rates[currency] && rates.USD ? rates[currency] / rates.USD : 0;
+  const least = leastUsd * perUsd;
+  // A bank transfer has no minimum
+  const tooSmall = !byBank && Number(amount) > 0 && Number(amount) < least;
   const converted = route && !byBank && route.currency && route.currency !== currency;
   return (
     <form className="form" onSubmit={submit}>
       <AmountField value={amount} onChange={setAmount} currency={currency} required={!byBank}
-        chips={suggestions(currency, rates[currency] && rates.USD ? rates[currency] / rates.USD : 0)}>
+        chips={suggestions(currency, perUsd, least)}>
         <CurrencySelect value={currency} onChange={setCurrency} options={currencies} />
       </AmountField>
       {!routes ? (
@@ -300,8 +304,9 @@ export function AddMoney({ currencies, home, cardPayments, onStatement, onNotice
       ) : (
         <button type="button" className="link align-start" onClick={() => setPromoOpen(true)}>Have a promo code?</button>
       ))}
+      {tooSmall && <p className="hint" role="status">The least you can add is {formatMoney(least, currency)}.</p>}
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy || !route}>{continueText(route, busy, Number(amount) ? formatMoney(amount, currency) : '')}</button>
+      <button className="button primary" disabled={busy || !route || tooSmall}>{continueText(route, busy, Number(amount) ? formatMoney(amount, currency) : '')}</button>
     </form>
   );
 }
