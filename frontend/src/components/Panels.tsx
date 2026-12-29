@@ -180,17 +180,24 @@ const PROVIDERS: Provider[] = [
   { name: 'Kraken', kind: 'Crypto exchange', status: 'soon' },
 ];
 
-/** Ria is a separate company and there is no partnership yet: this only opens its website. No Lyrpay money or details go with it. */
+/** Separate companies, with no partnership yet: this only opens their websites. No Lyrpay money or details go with it. */
+const ABROAD = [
+  { name: 'Ria', url: 'https://www.riamoneytransfer.com/' },
+  { name: 'Western Union', url: 'https://www.westernunion.com/' },
+];
+
 export function SendAbroad() {
   return (
     <div className="abroad-sheet">
-      <p>Ria sends money to people in other countries. Depending on the country, they can collect cash or get it in a bank account or mobile wallet.</p>
+      <p>Ria and Western Union send money to people in other countries. Depending on the country, they can collect cash or get it in a bank account or mobile wallet.</p>
       <ul>
-        <li>You sign up and pay on Ria's website. <strong>Your Lyrpay balance isn't used.</strong></li>
-        <li>Ria sets the fee and exchange rate. Check both before you pay.</li>
-        <li>Ria is a separate company. For help with a transfer or a refund, contact Ria.</li>
+        <li>You sign up and pay on the company's own website. <strong>Your Lyrpay balance isn't used.</strong></li>
+        <li>Each company sets its own fee and exchange rate. Compare both before you pay.</li>
+        <li>They are separate from Lyrpay. For help with a transfer or a refund, contact the company you used.</li>
       </ul>
-      <a className="button primary" href="https://www.riamoneytransfer.com/" target="_blank" rel="noopener noreferrer">Go to Ria's website ↗</a>
+      <div className="abroad-links">
+        {ABROAD.map(c => <a key={c.name} className="button primary" href={c.url} target="_blank" rel="noopener noreferrer">Go to {c.name} ↗</a>)}
+      </div>
     </div>
   );
 }
