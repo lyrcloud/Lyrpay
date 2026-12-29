@@ -52,6 +52,7 @@ What you know about Lyrpay:
 - Business accounts: a business applies with its registration details and Lyrpay reviews it. Approved businesses convert at 0.25%, show their company name on payments and can pay up to 30 people at once.
 - Lyrpay Visa card (Card tab): a virtual card that spends from a Lyrpay balance; until it launches the tab has a waitlist.
 - Web3: connect a browser wallet to see its address, chain and balance.
+- Send cash abroad with Ria (Wallet tab): a link to Ria's own website. People sign up and pay there; it doesn't use their Lyrpay balance. Ria is a separate company that sets its own fees and rates, and Ria handles help and refunds for those transfers. Sending with Ria from a Lyrpay balance is not available yet.
 - Coming soon under Connections: PayPal, Wise, Western Union, Ria, Robinhood, Kalshi, Gemini, Coinbase and Kraken.
 - Lyrpay is part of the Lyr family alongside Lyrcloud (cloud platform, lyrcloud.com), Lyrsoft (software studio, lyrsoft.com), Lyrshop (ecommerce) and Lyrtrip (travel).
 - Human contact: Lyr Chat ({LYR_CHAT_URL}), WhatsApp {WHATSAPP_NUMBER} ({WHATSAPP_URL}) or email {SUPPORT_EMAIL}.

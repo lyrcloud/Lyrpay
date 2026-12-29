@@ -180,6 +180,21 @@ const PROVIDERS: Provider[] = [
   { name: 'Kraken', kind: 'Crypto exchange', status: 'soon' },
 ];
 
+/** Ria is a separate company and there is no partnership yet: this only opens its website. No Lyrpay money or details go with it. */
+export function SendAbroad() {
+  return (
+    <div className="abroad-sheet">
+      <p>Ria sends money to people in other countries. Depending on the country, they can collect cash or get it in a bank account or mobile wallet.</p>
+      <ul>
+        <li>You sign up and pay on Ria's website. <strong>Your Lyrpay balance isn't used.</strong></li>
+        <li>Ria sets the fee and exchange rate. Check both before you pay.</li>
+        <li>Ria is a separate company. For help with a transfer or a refund, contact Ria.</li>
+      </ul>
+      <a className="button primary" href="https://www.riamoneytransfer.com/" target="_blank" rel="noopener noreferrer">Go to Ria's website ↗</a>
+    </div>
+  );
+}
+
 type Eth = { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
 const ethereum = () => (window as unknown as { ethereum?: Eth }).ethereum;
 
