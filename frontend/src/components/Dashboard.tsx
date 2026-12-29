@@ -22,11 +22,11 @@ const TAB_ICON: Record<Tab, React.ReactNode> = {
 const TAB_LABEL: Record<Tab, string> = {
   wallet: 'Wallet', cards: 'Card', rewards: 'Rewards', business: 'Business', markets: 'Markets', connect: 'Connections', admin: '★ Admin',
 };
-type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank' | 'card' | 'ria';
+type Action = 'add' | 'send' | 'request' | 'convert' | 'withdraw' | 'bank' | 'card' | 'abroad';
 const MAIN_ACTIONS: Action[] = ['add', 'withdraw'];
 const MORE_ACTIONS: Action[] = ['send', 'request', 'convert'];
-const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦', card: '💳', ria: '🌍' };
-const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank', card: 'Add a card', ria: 'Send cash abroad' };
+const ACTION_ICON: Record<Action, string> = { add: '＋', send: '↗', request: '↙', convert: '⇄', withdraw: '↓', bank: '🏦', card: '💳', abroad: '🌍' };
+const ACTION_LABEL: Record<Action, string> = { add: 'Add money', send: 'Send', request: 'Request', convert: 'Convert', withdraw: 'Withdraw', bank: 'Add a bank', card: 'Add a card', abroad: 'Send cash abroad' };
 // A request or someone's code opened from a QR (lyrpay.com/r/… or /to/…), kept through sign-in by App
 export const SCAN_KEY = 'lyrpay_scan';
 const pendingScan = (): Scanned | null => {
@@ -277,9 +277,9 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
 
             <Verify onNotice={setNotice} />
 
-            <button type="button" className="card abroad" onClick={() => openAction('ria')}>
-              <span className="abroad-icon" aria-hidden="true">{ACTION_ICON.ria}</span>
-              <span className="abroad-text"><strong>Send cash abroad with Ria</strong><span className="muted">On Ria's website, with a Ria account</span></span>
+            <button type="button" className="card abroad" onClick={() => openAction('abroad')}>
+              <span className="abroad-icon" aria-hidden="true">{ACTION_ICON.abroad}</span>
+              <span className="abroad-text"><strong>Send cash abroad</strong><span className="muted">With Ria or Western Union, on their websites</span></span>
               <span aria-hidden="true">›</span>
             </button>
 
@@ -310,7 +310,7 @@ export default function Dashboard({ onSignedOut }: { onSignedOut: () => void }) 
             {action === 'add' && <AddMoney {...inSheet} cardPayments={cardPayments} rates={rates.rates} />}
             {action === 'withdraw' && <Withdraw {...inSheet} enabled={cardPayments} />}
             {action === 'card' && <LinkMethod kind="card" onDone={linkedOne} />}
-            {action === 'ria' && <SendAbroad />}
+            {action === 'abroad' && <SendAbroad />}
             {action === 'bank' && <AddBank {...inSheet} onNotice={linkedOne} />}
             {action === 'send' && <SendMoney {...inSheet} initialTo={sendTo} onScan={scan} key={sendTo} />}
             {action === 'request' && (
