@@ -1311,15 +1311,22 @@ def plaid_call(call, *args, **kwargs):
         raise HTTPException(status_code=502, detail=str(error))
 
 
+# A Stripe payout takes days, so once the transfer is made Stripe is asked about it at most this often
+PAYOUT_CHECK_SECONDS = int(os.getenv("PAYOUT_CHECK_SECONDS", "600"))
+
+
 def send_withdrawal(tx: dict, profile: dict) -> str:
     """Make sure the transfer for a pending withdrawal exists and record the outcome:
     'paid', 'failed' (balance restored) or 'pending' (the answer is still unknown, or the bank hasn't got it yet)."""
-    if not ledger.claim_check(tx):
+    by_stripe = tx.get("rail") not in ("plaid", "wise")
+    if not ledger.claim_check(tx, PAYOUT_CHECK_SECONDS if by_stripe and tx.get("reference") else None):
         return "pending"  # another request is asking the provider about it right now
     if tx.get("rail") == "plaid":
         return send_plaid_withdrawal(tx, profile)
     if tx.get("rail") == "wise":
         return send_wise_withdrawal(tx)
+    if tx.get("reference"):
+        return check_stripe_payout(tx)  # already sent: only its payout is asked about, never a second transfer
     account_id = profile.get("payoutAccount")
     if not account_id:
         return "pending"
@@ -1337,8 +1344,8 @@ def send_withdrawal(tx: dict, profile: dict) -> str:
             transfer = transfer_from_topup(tx, account_id)
             if transfer:
                 send_instant(tx, account_id, transfer)
-                ledger.finish_withdrawal(tx, transfer["id"])
-                return "paid"
+                ledger.note_transfer(tx, transfer["id"])
+                return "pending"
             logger.warning("Withdrawal %s waits: Stripe's available balance is too low (%s)", tx["id"], error)
             ledger.note_attempt(tx)
             return "pending"
@@ -1346,8 +1353,36 @@ def send_withdrawal(tx: dict, profile: dict) -> str:
         ledger.fail_withdrawal(tx)
         return "failed"
     send_instant(tx, account_id, transfer)
-    ledger.finish_withdrawal(tx, transfer["id"])
-    return "paid"
+    # The money is on the person's Stripe account now, not in their bank: the line stays pending until it's paid out
+    ledger.note_transfer(tx, transfer["id"])
+    return "pending"
+
+
+def check_stripe_payout(tx: dict) -> str:
+    """Finish a withdrawal once Stripe has paid it to the bank. When the bank refuses it, the money is taken back from
+    the person's Stripe account first and only then put on their balance, so they never have it twice."""
+    try:
+        transfer = stripe_client.get_transfer(tx["reference"])
+        outcome = "failed" if transfer.get("reversed") else stripe_client.payout_outcome(transfer, tx.get("payout") or "")
+    except stripe_client.StripeError as error:
+        logger.warning("Withdrawal %s: asking about its payout: %s", tx["id"], error)
+        return "pending"
+    if outcome == "paid":
+        ledger.finish_withdrawal(tx, tx["reference"])
+        return "paid"
+    if outcome != "failed":
+        return "pending"
+    if not transfer.get("reversed"):
+        try:
+            stripe_client.take_back_transfer(tx["reference"], tx["id"])
+        except stripe_client.StripeError as error:
+            logger.warning("Withdrawal %s: the bank refused it and transfer %s couldn't be taken back: %s",
+                           tx["id"], tx["reference"], error)
+            ledger.note_bank_refused(tx)
+            return "pending"
+    logger.warning("Withdrawal %s: the bank refused it, back on the balance", tx["id"])
+    ledger.fail_withdrawal(tx)
+    return "failed"
 
 
 # Stripe's price for an instant payout from a Connect platform (stripe.com/connect/pricing: "1% of payout volume"),
@@ -1849,6 +1884,7 @@ def withdraw(body: Withdraw, user: User = Depends(checked_user)):
     # instant: "sent" (arriving in minutes, less the fee), "standard" (couldn't go instantly, so no fee), "" otherwise
     instant = tx.get("instant", "")
     return {"withdrawn": money(amount, currency), "currency": currency, "status": outcome, "instant": instant,
+            "sent": bool(tx.get("reference")),
             "fee": money(Decimal(str(tx.get("fee") or 0)) if instant == "sent" else Decimal(0), currency),
             **statement(user.sub, is_admin(user))}
 

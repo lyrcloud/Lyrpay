@@ -28,12 +28,13 @@ function Tracking({ tx }: { tx: Transaction }) {
   let reached: number;
   let note = '';
   if (tx.kind === 'withdraw') {
-    steps = ['Requested', 'Sending', 'With your bank', failed ? 'Returned to your balance' : 'Paid out'];
+    steps = ['Requested', 'Sending', 'On its way to your bank', failed ? 'Returned to your balance' : 'Paid out'];
     reached = done ? 4 : tx.sent || tx.reference ? 2 : 1;
     if (!done) {
       note = tx.waiting === 'funds'
         ? "Waiting for Lyrpay's payout funds to clear. It goes out automatically, usually within 2 business days, and we'll email you."
-        : tx.sent || tx.reference ? 'Your bank has it. Banks usually take 1 to 3 business days to show it.' : "We're sending it now.";
+        : tx.waiting === 'bank' ? "Your bank didn't accept this payout. We're bringing the money back to your balance."
+        : tx.sent || tx.reference ? "It's on its way to your bank, usually within a few business days. We'll mark it paid out once that's confirmed." : "We're sending it now.";
     }
   } else {
     steps = ['Started', 'On its way from your bank', failed ? "Your bank didn't pay" : 'Added to your balance'];

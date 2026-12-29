@@ -36,8 +36,8 @@ def describe(tx: dict, update: bool) -> tuple[str, str]:
         if status == "failed":
             return f"Your {amount} withdrawal came back", f"Your {amount} withdrawal couldn't be paid out, so it's back on your Lyrpay balance."
         if status == "paid":
-            return f"{amount} is on its way to your bank", f"Your {amount} withdrawal has been sent to {who or 'your bank'}."
-        return f"Withdrawal of {amount} requested", f"We're processing your {amount} withdrawal to {who or 'your bank'}. We'll email you when it's sent."
+            return f"{amount} was paid out to your bank", f"Your {amount} withdrawal has been paid out to {who or 'your bank'}."
+        return f"Withdrawal of {amount} requested", f"We're processing your {amount} withdrawal to {who or 'your bank'}. We'll email you when it's paid out."
     if kind == "topup":
         if status == "pending":
             return f"{amount} is on its way", f"Your {amount} top-up is on its way from your bank. We'll email you when it arrives."

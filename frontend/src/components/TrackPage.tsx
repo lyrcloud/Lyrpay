@@ -15,11 +15,12 @@ function progress(tx: Transaction): { steps: Step[]; reached: number; title: str
   if (tx.kind === 'withdraw') {
     const steps = [
       { label: 'Requested', icon: '📝' }, { label: 'Sending', icon: '🚀' },
-      { label: 'With your bank', icon: '🏦' }, { label: failed ? 'Returned' : 'Paid out', icon: failed ? '↩️' : '✅' },
+      { label: 'On its way to your bank', icon: '🏦' }, { label: failed ? 'Returned' : 'Paid out', icon: failed ? '↩️' : '✅' },
     ];
     if (failed) return { steps, reached: 4, tone: 'failed', title: 'Returned to your balance', note: "This withdrawal didn't go through, so the money is back on your Lyrpay balance." };
-    if (done) return { steps, reached: 4, tone: 'done', title: 'Paid out', note: 'It has left Lyrpay. Banks usually show it within 1 to 3 business days.' };
-    if (tx.sent || tx.reference) return { steps, reached: 2, tone: 'moving', title: 'With your bank', note: 'Your bank has it. Banks usually take 1 to 3 business days to show it.' };
+    if (done) return { steps, reached: 4, tone: 'done', title: 'Paid out', note: 'It has been paid out to your bank. Some banks take another business day to show it.' };
+    if (tx.waiting === 'bank') return { steps, reached: 2, tone: 'moving', title: 'Coming back to you', note: "Your bank didn't accept this payout. We're bringing the money back to your balance." };
+    if (tx.sent || tx.reference) return { steps, reached: 2, tone: 'moving', title: 'On its way to your bank', note: "It's on its way to your bank, usually within a few business days. We'll mark it paid out once that's confirmed." };
     return {
       steps, reached: 1, tone: 'moving', title: 'Sending',
       note: tx.waiting === 'funds'

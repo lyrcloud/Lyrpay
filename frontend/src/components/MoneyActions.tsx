@@ -590,7 +590,7 @@ function MainWithdraw({ balances, onStatement, onNotice, enabled, payouts, setPa
       ? `${formatMoney(Number(result.withdrawn) - Number(result.fee ?? 0), result.currency)} is arriving in your account within minutes (instant fee ${formatMoney(result.fee ?? 0, result.currency)}).`
       : result.instant === 'standard'
         ? `Instant payout wasn't available this time, so ${sum} is on its way by standard payout, with no fee.`
-        : result.status === 'paid'
+        : result.status === 'paid' || (result.sent && !plaid)
       ? `${sum} is on its way to your bank.`
       : plaid
         ? `${sum} is on its way to your bank. It usually arrives in 1–2 business days.`

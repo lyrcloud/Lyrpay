@@ -32,7 +32,7 @@ def test_receipt_then_tracking_update(monkeypatch):
     receipts.handler({"Records": [record("MODIFY", {**pending, "attempt": 1}, pending)]}, None)
     assert len(sent) == 1
     receipts.handler({"Records": [record("MODIFY", line(status="paid"), pending)]}, None)
-    assert sent[1][1] == "$1.94 is on its way to your bank"
+    assert sent[1][1] == "$1.94 was paid out to your bank"
 
 
 def test_no_email_for_phone_accounts_or_unsubscribed(monkeypatch):
