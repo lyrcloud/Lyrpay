@@ -85,8 +85,10 @@ def chargeable(currency: str) -> bool:
 
 
 def create_checkout(*, user_sub: str, email: str, amount: Decimal, currency: str, origin: str, coupon: str = "",
-                    credit: tuple[str, Decimal] | None = None, return_path: str = "/", pay_with: str = "") -> dict:
-    """credit: the currency and amount to put in the wallet, when the payment is in another currency (a currency
+                    credit: tuple[str, Decimal] | None = None, return_path: str = "/", pay_with: str = "",
+                    customer: str = "") -> dict:
+    """customer: the person's Stripe customer. Checkout then shows the cards they saved and offers to save a new one.
+    credit: the currency and amount to put in the wallet, when the payment is in another currency (a currency
     Stripe can't charge paid in US dollars, or one a local method can't take).
     pay_with: the one payment method type to offer, when the person chose a local method (Alipay, WeChat Pay, UPI).
     Without it Checkout offers every method switched on in the Stripe dashboard that fits the currency and the
@@ -104,7 +106,12 @@ def create_checkout(*, user_sub: str, email: str, amount: Decimal, currency: str
         "success_url": f"{origin}{return_path}?topup={{CHECKOUT_SESSION_ID}}",
         "cancel_url": f"{origin}{return_path}?topup=cancelled",
     }
-    if email:
+    if customer:
+        data["customer"] = customer
+        data["saved_payment_method_options[payment_method_save]"] = "enabled"
+        for i, shown in enumerate(("always", "limited", "unspecified")):
+            data[f"saved_payment_method_options[allow_redisplay_filters][{i}]"] = shown
+    elif email:
         data["customer_email"] = email
     if pay_with:
         data["payment_method_types[0]"] = pay_with
@@ -118,6 +125,34 @@ def create_checkout(*, user_sub: str, email: str, amount: Decimal, currency: str
         data["metadata[credit_currency]"], data["metadata[credit_amount]"] = credit[0], str(credit[1])
         data["line_items[0][price_data][product_data][name]"] = f"Lyrpay balance top-up: {credit[1]} {credit[0]}"
     return _request("POST", "/checkout/sessions", data)
+
+
+# Saved cards: Stripe keeps them on a customer made for the person. Lyrpay only ever sees the brand and last digits
+
+def create_customer(user_sub: str, email: str) -> str:
+    data = {"metadata[user]": user_sub}
+    if email:
+        data["email"] = email
+    return _request("POST", "/customers", data, idempotency_key=f"lyrpay-customer-{user_sub}")["id"]
+
+
+def saved_cards(customer: str) -> list[dict]:
+    found = _request("GET", f"/customers/{customer}/payment_methods", params={"type": "card", "limit": 20})["data"]
+    return [{"id": m["id"], "brand": m["card"].get("brand", "card"), "last4": m["card"].get("last4", ""),
+             "expMonth": m["card"].get("exp_month"), "expYear": m["card"].get("exp_year")} for m in found]
+
+
+def card_setup(customer: str, user_sub: str, origin: str) -> str:
+    """Stripe's page for saving a card without paying; nothing is charged."""
+    return _request("POST", "/checkout/sessions", {
+        "mode": "setup", "customer": customer, "client_reference_id": user_sub, "payment_method_types[0]": "card",
+        "metadata[user]": user_sub, "metadata[purpose]": "lyrpay_card",
+        "success_url": f"{origin}/?card=added", "cancel_url": f"{origin}/?card=cancelled",
+    })["url"]
+
+
+def forget_card(card_id: str):
+    _request("POST", f"/payment_methods/{card_id}/detach")
 
 
 def get_checkout(session_id: str) -> dict:

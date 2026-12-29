@@ -542,6 +542,42 @@ def usd_charge(amount: Decimal, currency: str) -> Decimal:
     return (amount * rates.rate(currency, "USD")).quantize(Decimal("0.01"), rounding=ROUND_UP)
 
 
+def payment_customer(user: User) -> str:
+    """The person's Stripe customer, which holds their saved cards; made the first time it's needed."""
+    profile = ledger.ensure_profile(user)
+    customer = profile.get("stripeCustomer") or ""
+    if not customer:
+        customer = stripe_client.create_customer(user.sub, user.email)
+        ledger.update_profile(user.sub, stripeCustomer=customer)
+    return customer
+
+
+# The cards a person pays with (not to be confused with /api/cards, the Lyrpay Visa card)
+
+@app.get("/api/payment-cards")
+def payment_cards(user: User = Depends(checked_user)):
+    customer = ledger.ensure_profile(user).get("stripeCustomer")
+    return {"cards": stripe_call(stripe_client.saved_cards, customer) if customer else []}
+
+
+@app.post("/api/payment-cards")
+def add_payment_card(request: Request, user: User = Depends(checked_user)):
+    """Stripe's page to save a card on; nothing is charged."""
+    customer = stripe_call(payment_customer, user)
+    return {"url": stripe_call(stripe_client.card_setup, customer, user.sub, site_origin(request))}
+
+
+@app.post("/api/payment-cards/{card_id}/remove")
+def remove_payment_card(card_id: str, user: User = Depends(checked_user)):
+    customer = ledger.ensure_profile(user).get("stripeCustomer")
+    cards_now = stripe_call(stripe_client.saved_cards, customer) if customer else []
+    # Only a card on this person's own customer can be removed
+    if card_id not in [c["id"] for c in cards_now]:
+        raise HTTPException(status_code=404, detail="That card isn't saved on your account.")
+    stripe_call(stripe_client.forget_card, card_id)
+    return {"cards": [c for c in cards_now if c["id"] != card_id]}
+
+
 def start_checkout(user: User, amount: Decimal, currency: str, origin: str, coupon: str, return_path: str = "/",
                    pay_with: str = "") -> dict:
     """A Stripe Checkout session for a top-up. In a currency Stripe can't charge, the person pays the US dollar
@@ -554,6 +590,14 @@ def start_checkout(user: User, amount: Decimal, currency: str, origin: str, coup
             return stripe_call(stripe_client.create_checkout, amount=amount, currency=currency, pay_with=pay_with, **common)
         return stripe_call(stripe_client.create_checkout, amount=converted_charge(amount, currency, charge), currency=charge,
                            credit=(currency, amount), pay_with=pay_with, **common)
+    # Saved cards are a convenience: without a customer Checkout just asks for the card
+    try:
+        customer = payment_customer(user)
+    except stripe_client.StripeError as error:
+        logger.warning("No Stripe customer for %s: %s", user.sub, error)
+        customer = ""
+    if customer:
+        common["customer"] = customer
     if stripe_client.chargeable(currency):
         try:
             return stripe_client.create_checkout(amount=amount, currency=currency, **common)
